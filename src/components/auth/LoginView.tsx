@@ -239,7 +239,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onCustomAuthSuccess }) => 
           >
             {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
             <span>
-              {mode === 'signin' ? 'Đăng nhập với Email' : 'Tạo tài khoản mới'}
+              {mode === 'signin' ? 'Đăng nhập' : 'Tạo tài khoản mới'}
             </span>
           </button>
         </form>
