@@ -21,6 +21,26 @@ export function buildInvoiceHtmlDocument(invoice: Invoice): string {
   const customerDisplay = `${escapeHtml(invoice.customerOrTable)}${
     invoice.roomNumber ? ` (Phòng ${escapeHtml(invoice.roomNumber)})` : ''
   }`;
+  const roleLabel =
+    invoice.createdByRole === 'admin'
+      ? 'Quản lý'
+      : invoice.createdByRole === 'staff'
+        ? 'Nhân viên'
+        : '';
+  const creatorDisplay = invoice.createdByName
+    ? `${invoice.createdByName}${invoice.createdByEmail ? ` / ${invoice.createdByEmail}` : ''}${
+        roleLabel ? ` (${roleLabel})` : ''
+      }`
+    : 'Hệ thống / Không rõ';
+  const updaterBlock = invoice.updatedByName
+    ? `
+      <div>
+        <div class="meta-label">Cập nhật gần nhất</div>
+        <div class="meta-val">${escapeHtml(invoice.updatedByName)}${
+          invoice.updatedAt ? ` · <span class="mono">${escapeHtml(formatDateTimeVN(invoice.updatedAt))}</span>` : ''
+        }</div>
+      </div>`
+    : '';
 
   const roomSection =
     invoice.roomAmount > 0
@@ -250,9 +270,14 @@ export function buildInvoiceHtmlDocument(invoice: Invoice): string {
         <div class="meta-val">${escapeHtml(SOURCE_LABELS[invoice.source])}</div>
       </div>
       <div>
-        <div class="meta-label">Thời gian thanh toán</div>
+        <div class="meta-label">Thời gian lập hóa đơn</div>
         <div class="meta-val mono">${escapeHtml(formatDateTimeVN(invoice.paidAt))}</div>
       </div>
+      <div>
+        <div class="meta-label">Người lập</div>
+        <div class="meta-val">${escapeHtml(creatorDisplay)}</div>
+      </div>
+      ${updaterBlock}
     </div>
 
     ${roomSection}

@@ -59,7 +59,7 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({
     >
       <div className="space-y-5">
         {/* Thông tin chung */}
-        <div className="grid grid-cols-2 gap-4 bg-slate-50 border border-slate-200 rounded-lg p-4 text-sm">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-50 border border-slate-200 rounded-lg p-4 text-sm">
           <div>
             <div className="text-xs text-slate-500">Khách hàng / Bàn</div>
             <div className="font-semibold text-slate-900 mt-0.5">
@@ -78,11 +78,42 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({
             <div className="font-medium text-slate-800 mt-0.5">{SOURCE_LABELS[invoice.source]}</div>
           </div>
           <div>
-            <div className="text-xs text-slate-500">Thời gian xuất</div>
+            <div className="text-xs text-slate-500">Thời gian lập hóa đơn</div>
             <div className="font-mono text-xs text-slate-800 mt-1 tabular-nums">
               {formatDateTimeVN(invoice.paidAt)}
             </div>
           </div>
+          <div className={invoice.updatedByName ? '' : 'sm:col-span-2'}>
+            <div className="text-xs text-slate-500">Người lập</div>
+            {invoice.createdByName ? (
+              <div className="mt-0.5">
+                <div className="font-semibold text-slate-900">
+                  {invoice.createdByName}
+                  {invoice.createdByRole ? (
+                    <span className="ml-1.5 text-xs font-medium text-teal-700">
+                      ({invoice.createdByRole === 'admin' ? 'Quản lý' : 'Nhân viên'})
+                    </span>
+                  ) : null}
+                </div>
+                {invoice.createdByEmail ? (
+                  <div className="text-xs text-slate-500">{invoice.createdByEmail}</div>
+                ) : null}
+              </div>
+            ) : (
+              <div className="font-medium text-slate-500 italic mt-0.5">Hệ thống / Không rõ</div>
+            )}
+          </div>
+          {invoice.updatedByName ? (
+            <div>
+              <div className="text-xs text-slate-500">Cập nhật gần nhất</div>
+              <div className="font-medium text-amber-800 mt-0.5">{invoice.updatedByName}</div>
+              {invoice.updatedAt ? (
+                <div className="font-mono text-xs text-slate-500 tabular-nums">
+                  {formatDateTimeVN(invoice.updatedAt)}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </div>
 
         {/* Chi tiết tiền phòng */}

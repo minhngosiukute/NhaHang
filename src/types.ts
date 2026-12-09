@@ -135,6 +135,12 @@ export interface Invoice {
     restaurantItems?: OrderItem[];
     chargedTables?: RoomRestaurantCharge[];
   };
+  createdByUid?: string;
+  createdByName?: string;
+  createdByEmail?: string;
+  createdByRole?: UserRole;
+  updatedByName?: string;
+  updatedAt?: string;
 }
 
 export interface ActivityLog {

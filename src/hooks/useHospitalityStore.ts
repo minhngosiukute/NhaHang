@@ -89,6 +89,24 @@ function sanitizeReservation(res: RoomReservation): RoomReservation {
   return clean;
 }
 
+function resolveActorInfo(
+  profile: UserProfile | null,
+  fallbackUid: string
+): {
+  uid: string;
+  name: string;
+  email: string;
+  role: 'admin' | 'staff';
+} {
+  const actorUid = (profile?.uid || fallbackUid).trim().slice(0, 128);
+  const email = (profile?.email || '').trim().slice(0, 200);
+  const rawDisplayName = (profile?.displayName || '').trim();
+  const emailPrefix = email.includes('@') ? email.split('@')[0].trim() : email;
+  const name = (rawDisplayName || emailPrefix || 'Nhân sự').slice(0, 120);
+  const role: 'admin' | 'staff' = profile?.role === 'admin' ? 'admin' : 'staff';
+  return { uid: actorUid, name, email, role };
+}
+
 async function commitBatchOps(ops: ((batch: WriteBatch) => void)[]): Promise<void> {
   const CHUNK_SIZE = 400;
   for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
@@ -507,6 +525,13 @@ export function useHospitalityStore(
               const invoices: Invoice[] = snap.docs
                 .map((d) => {
                   const data = d.data();
+                  const rawUpdatedAt = data.updatedAt;
+                  const updatedAtStr =
+                    rawUpdatedAt && typeof rawUpdatedAt.toDate === 'function'
+                      ? rawUpdatedAt.toDate().toISOString()
+                      : typeof rawUpdatedAt === 'string'
+                        ? rawUpdatedAt
+                        : undefined;
                   return {
                     id: d.id,
                     code: String(data.code),
@@ -519,6 +544,14 @@ export function useHospitalityStore(
                     restaurantAmount: Number(data.restaurantAmount),
                     totalAmount: Number(data.totalAmount),
                     details: data.details || {},
+                    ...(data.createdByUid ? { createdByUid: String(data.createdByUid) } : {}),
+                    ...(data.createdByName ? { createdByName: String(data.createdByName) } : {}),
+                    ...(data.createdByEmail ? { createdByEmail: String(data.createdByEmail) } : {}),
+                    ...(data.createdByRole === 'admin' || data.createdByRole === 'staff'
+                      ? { createdByRole: data.createdByRole }
+                      : {}),
+                    ...(data.updatedByName ? { updatedByName: String(data.updatedByName) } : {}),
+                    ...(updatedAtStr ? { updatedAt: updatedAtStr } : {}),
                   } as Invoice;
                 })
                 .sort((a, b) => new Date(b.paidAt).getTime() - new Date(a.paidAt).getTime());
@@ -719,6 +752,9 @@ export function useHospitalityStore(
       ...(stay.charges.length > 0 ? { chargedTables: sanitizeCharges(stay.charges) } : {}),
     };
 
+    const actor = resolveActorInfo(profile, uid);
+    const validActorUid = /^[a-zA-Z0-9_-]+$/.test(actor.uid) ? actor.uid : undefined;
+
     const invoice: Invoice = {
       id: invId,
       code,
@@ -731,6 +767,10 @@ export function useHospitalityStore(
       restaurantAmount,
       totalAmount,
       details: detailsObj,
+      ...(validActorUid ? { createdByUid: validActorUid } : {}),
+      createdByName: actor.name,
+      ...(actor.email ? { createdByEmail: actor.email } : {}),
+      createdByRole: actor.role,
     };
 
     const actId = generateId('act');
@@ -752,6 +792,10 @@ export function useHospitalityStore(
       restaurantAmount: invoice.restaurantAmount,
       totalAmount: invoice.totalAmount,
       details: detailsObj,
+      ...(validActorUid ? { createdByUid: validActorUid } : {}),
+      createdByName: actor.name,
+      ...(actor.email ? { createdByEmail: actor.email } : {}),
+      createdByRole: actor.role,
       createdAt: serverTimestamp(),
     });
     batch.set(doc(db, 'activities', actId), {
@@ -901,6 +945,9 @@ export function useHospitalityStore(
     const invId = generateId('inv');
     const code = generateInvoiceCode(state.invoices.length);
 
+    const actor = resolveActorInfo(profile, uid);
+    const validActorUid = /^[a-zA-Z0-9_-]+$/.test(actor.uid) ? actor.uid : undefined;
+
     const invoice: Invoice = {
       id: invId,
       code,
@@ -914,6 +961,10 @@ export function useHospitalityStore(
       details: {
         restaurantItems: cleanItems,
       },
+      ...(validActorUid ? { createdByUid: validActorUid } : {}),
+      createdByName: actor.name,
+      ...(actor.email ? { createdByEmail: actor.email } : {}),
+      createdByRole: actor.role,
     };
 
     const actId = generateId('act');
@@ -935,6 +986,10 @@ export function useHospitalityStore(
       restaurantAmount: totalAmount,
       totalAmount,
       details: { restaurantItems: cleanItems },
+      ...(validActorUid ? { createdByUid: validActorUid } : {}),
+      createdByName: actor.name,
+      ...(actor.email ? { createdByEmail: actor.email } : {}),
+      createdByRole: actor.role,
       createdAt: serverTimestamp(),
     });
     batch.set(doc(db, 'activities', actId), {
@@ -1021,10 +1076,12 @@ export function useHospitalityStore(
     payload: { customerOrTable: string; paymentMethod: PaymentMethod }
   ) => {
     if (!uid) return;
+    const actor = resolveActorInfo(profile, uid);
     try {
       await updateDoc(doc(db, 'invoices', invoiceId), {
         customerOrTable: payload.customerOrTable.trim().slice(0, 120),
         paymentMethod: payload.paymentMethod,
+        updatedByName: actor.name,
         updatedAt: serverTimestamp(),
       });
     } catch (err) {

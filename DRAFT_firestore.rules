@@ -293,7 +293,9 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'code', 'source', 'customerOrTable', 'roomNumber', 'paidAt',
-          'paymentMethod', 'roomAmount', 'restaurantAmount', 'totalAmount', 'details', 'createdAt', 'updatedAt'
+          'paymentMethod', 'roomAmount', 'restaurantAmount', 'totalAmount', 'details',
+          'createdByUid', 'createdByName', 'createdByEmail', 'createdByRole', 'updatedByName',
+          'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && isValidId(data.ownerId)
         && data.code is string && data.code.size() >= 4 && data.code.size() <= 32
@@ -306,6 +308,11 @@ service cloud.firestore {
         && data.restaurantAmount is number && data.restaurantAmount >= 0
         && data.totalAmount is number && data.totalAmount >= 0
         && isValidInvoiceDetails(data.details)
+        && (!('createdByUid' in data) || (data.createdByUid is string && isValidId(data.createdByUid)))
+        && (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120))
+        && (!('createdByEmail' in data) || (data.createdByEmail is string && data.createdByEmail.size() <= 200))
+        && (!('createdByRole' in data) || (data.createdByRole in ['admin', 'staff']))
+        && (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 120))
         && data.createdAt is timestamp
         && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
@@ -663,7 +670,7 @@ service cloud.firestore {
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['customerOrTable', 'paymentMethod', 'roomNumber', 'updatedAt'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['customerOrTable', 'paymentMethod', 'roomNumber', 'updatedByName', 'updatedAt'])
         && (hasPermission('manageInvoices') || canCustomOperate());
       allow delete: if isValidId(invoiceId)
         && ((isActiveUser() && (hasPermission('manageInvoices') || hasPermission('resetData'))) || canCustomOperate());

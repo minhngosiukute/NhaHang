@@ -50,6 +50,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState<'all' | InvoiceSource>('all');
+  const [creatorFilter, setCreatorFilter] = useState<string>('all');
 
   // Edit modal state
   const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null);
@@ -61,21 +62,80 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
   // Delete confirmation state
   const [deletingInvoice, setDeletingInvoice] = useState<Invoice | null>(null);
 
+  const creatorOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    let hasUnknown = false;
+
+    for (const inv of invoices) {
+      if (inv.createdByName) {
+        const key = inv.createdByEmail || inv.createdByUid || inv.createdByName;
+        if (!map.has(key)) {
+          const label = inv.createdByEmail
+            ? `${inv.createdByName} (${inv.createdByEmail})`
+            : inv.createdByName;
+          map.set(key, label);
+        }
+      } else {
+        hasUnknown = true;
+      }
+    }
+
+    const list = Array.from(map.entries())
+      .map(([key, label]) => ({ key, label }))
+      .sort((a, b) => a.label.localeCompare(b.label, 'vi'));
+
+    if (hasUnknown) {
+      list.push({ key: '__unknown__', label: 'Hệ thống / Không rõ' });
+    }
+    return list;
+  }, [invoices]);
+
   const filteredInvoices = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return invoices
       .filter((inv) => {
         if (sourceFilter !== 'all' && inv.source !== sourceFilter) return false;
+
+        if (creatorFilter !== 'all') {
+          if (creatorFilter === '__unknown__') {
+            if (inv.createdByName) return false;
+          } else {
+            const key = inv.createdByEmail || inv.createdByUid || inv.createdByName || '';
+            if (key !== creatorFilter) return false;
+          }
+        }
+
         if (q) {
           const matchCode = inv.code.toLowerCase().includes(q);
           const matchName = inv.customerOrTable.toLowerCase().includes(q);
           const matchRoom = inv.roomNumber?.toLowerCase().includes(q);
-          if (!matchCode && !matchName && !matchRoom) return false;
+          const matchCreatorName = inv.createdByName?.toLowerCase().includes(q);
+          const matchCreatorEmail = inv.createdByEmail?.toLowerCase().includes(q);
+          const roleText =
+            inv.createdByRole === 'admin'
+              ? 'quản lý'
+              : inv.createdByRole === 'staff'
+                ? 'nhân viên'
+                : '';
+          const matchCreatorRole = roleText ? roleText.includes(q) : false;
+          const matchUpdater = inv.updatedByName?.toLowerCase().includes(q);
+
+          if (
+            !matchCode &&
+            !matchName &&
+            !matchRoom &&
+            !matchCreatorName &&
+            !matchCreatorEmail &&
+            !matchCreatorRole &&
+            !matchUpdater
+          ) {
+            return false;
+          }
         }
         return true;
       })
       .sort((a, b) => new Date(b.paidAt).getTime() - new Date(a.paidAt).getTime());
-  }, [invoices, searchQuery, sourceFilter]);
+  }, [invoices, searchQuery, sourceFilter, creatorFilter]);
 
   const totalFilteredAmount = useMemo(
     () => filteredInvoices.reduce((sum, inv) => sum + inv.totalAmount, 0),
@@ -127,7 +187,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
   return (
     <div className="space-y-5">
       {/* Search & Filter Toolbar */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
         <div className="flex items-center gap-1.5 flex-wrap">
           {SOURCE_OPTIONS.map((opt) => (
             <button
@@ -145,14 +205,29 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
           ))}
         </div>
 
-        <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-          <div className="relative w-full sm:w-72">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3 flex-wrap">
+          {creatorOptions.length > 0 && (
+            <select
+              value={creatorFilter}
+              onChange={(e) => setCreatorFilter(e.target.value)}
+              aria-label="Lọc theo người lập hóa đơn"
+              className="px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white text-slate-700 focus:outline-none focus:border-teal-700"
+            >
+              <option value="all">Tất cả người lập</option>
+              {creatorOptions.map((c) => (
+                <option key={c.key} value={c.key}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+          )}
+          <div className="relative w-full sm:w-64">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Tìm mã hóa đơn, tên khách, bàn..."
+              placeholder="Tìm mã, khách, bàn, người lập..."
               className="w-full pl-9 pr-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
             />
           </div>
@@ -174,6 +249,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
                 <th className="text-left font-semibold px-5 py-3.5">Mã hóa đơn</th>
                 <th className="text-left font-semibold px-4 py-3.5">Nguồn</th>
                 <th className="text-left font-semibold px-4 py-3.5">Tên khách / Bàn</th>
+                <th className="text-left font-semibold px-4 py-3.5">Người lập</th>
                 <th className="text-left font-semibold px-4 py-3.5">Thời gian thanh toán</th>
                 <th className="text-left font-semibold px-4 py-3.5">Phương thức</th>
                 <th className="text-right font-semibold px-4 py-3.5">Tổng tiền</th>
@@ -183,7 +259,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
             <tbody className="divide-y divide-slate-100">
               {filteredInvoices.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-5 py-12 text-center">
+                  <td colSpan={8} className="px-5 py-12 text-center">
                     <FileText className="w-9 h-9 text-slate-300 mx-auto mb-2.5" />
                     <p className="text-sm font-medium text-slate-600">
                       Không tìm thấy hóa đơn nào khớp với tiêu chí lọc.
@@ -215,6 +291,31 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
                         <span className="text-xs text-slate-500 ml-1.5">
                           (Phòng {inv.roomNumber})
                         </span>
+                      ) : null}
+                    </td>
+                    <td className="px-4 py-3.5">
+                      {inv.createdByName ? (
+                        <div>
+                          <div className="text-xs font-semibold text-slate-800">
+                            {inv.createdByName}
+                          </div>
+                          <div className="text-[11px] text-slate-500 truncate max-w-[190px]">
+                            {inv.createdByRole === 'admin'
+                              ? 'Quản lý'
+                              : inv.createdByRole === 'staff'
+                                ? 'Nhân viên'
+                                : ''}
+                            {inv.createdByRole && inv.createdByEmail ? ' · ' : ''}
+                            {inv.createdByEmail || ''}
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-slate-400 italic">Hệ thống / Không rõ</span>
+                      )}
+                      {inv.updatedByName ? (
+                        <div className="text-[11px] text-amber-700 mt-0.5">
+                          Sửa bởi: {inv.updatedByName}
+                        </div>
                       ) : null}
                     </td>
                     <td className="px-4 py-3.5 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
