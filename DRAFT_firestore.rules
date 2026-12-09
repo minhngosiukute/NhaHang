@@ -1,0 +1,332 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwnerData(data) {
+      return isSignedIn() && data.ownerId == request.auth.uid;
+    }
+
+    // --- Validation Helpers ---
+    function isValidWorkspace(data) {
+      return data.keys().hasAll(['ownerId', 'seeded', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'ownerEmail', 'seeded', 'createdAt', 'updatedAt'])
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.seeded is bool
+        && (!('ownerEmail' in data) || (data.ownerEmail is string && data.ownerEmail.size() <= 200))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderItemsList(items) {
+      return items is list
+        && items.size() <= 50
+        && (
+          items.size() == 0
+          || (
+            items[0] is map
+            && items[0].keys().hasAll(['menuItemId', 'name', 'price', 'quantity'])
+            && items[0].keys().hasOnly(['menuItemId', 'name', 'price', 'quantity'])
+            && items[0].menuItemId is string && items[0].menuItemId.size() <= 128
+            && items[0].name is string && items[0].name.size() >= 1 && items[0].name.size() <= 120
+            && items[0].price is number && items[0].price >= 0
+            && items[0].quantity is int && items[0].quantity >= 1 && items[0].quantity <= 500
+          )
+        );
+    }
+
+    function isValidChargesList(charges) {
+      return charges is list
+        && charges.size() <= 30
+        && (
+          charges.size() == 0
+          || (
+            charges[0] is map
+            && charges[0].keys().hasAll(['id', 'tableName', 'items', 'totalAmount', 'chargedAt'])
+            && charges[0].keys().hasOnly(['id', 'tableName', 'items', 'totalAmount', 'chargedAt'])
+            && charges[0].id is string && charges[0].id.size() <= 128
+            && charges[0].tableName is string && charges[0].tableName.size() >= 1 && charges[0].tableName.size() <= 40
+            && isValidOrderItemsList(charges[0].items)
+            && charges[0].totalAmount is number && charges[0].totalAmount >= 0
+            && charges[0].chargedAt is string && charges[0].chargedAt.size() <= 40
+          )
+        );
+    }
+
+    function isValidStay(stay) {
+      return stay is map
+        && stay.keys().hasAll(['guestName', 'phone', 'cccd', 'guestCount', 'nights', 'checkInAt', 'charges'])
+        && stay.keys().hasOnly(['guestName', 'phone', 'cccd', 'guestCount', 'nights', 'checkInAt', 'charges'])
+        && stay.guestName is string && stay.guestName.size() >= 1 && stay.guestName.size() <= 120
+        && stay.phone is string && stay.phone.size() >= 1 && stay.phone.size() <= 30
+        && stay.cccd is string && stay.cccd.size() >= 1 && stay.cccd.size() <= 30
+        && stay.guestCount is int && stay.guestCount >= 1 && stay.guestCount <= 20
+        && stay.nights is int && stay.nights >= 1 && stay.nights <= 365
+        && stay.checkInAt is string && stay.checkInAt.size() >= 10 && stay.checkInAt.size() <= 40
+        && isValidChargesList(stay.charges);
+    }
+
+    function isValidReservation(res) {
+      return res is map
+        && res.keys().hasAll(['guestName', 'phone', 'guestCount', 'nights'])
+        && res.keys().hasOnly(['guestName', 'phone', 'cccd', 'guestCount', 'nights', 'note'])
+        && res.guestName is string && res.guestName.size() >= 1 && res.guestName.size() <= 120
+        && res.phone is string && res.phone.size() >= 1 && res.phone.size() <= 30
+        && (!('cccd' in res) || (res.cccd is string && res.cccd.size() <= 30))
+        && res.guestCount is int && res.guestCount >= 1 && res.guestCount <= 20
+        && res.nights is int && res.nights >= 1 && res.nights <= 365
+        && (!('note' in res) || (res.note is string && res.note.size() <= 200));
+    }
+
+    function isValidRoom(data) {
+      return data.keys().hasAll(['ownerId', 'number', 'floor', 'type', 'pricePerNight', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'number', 'floor', 'type', 'pricePerNight', 'status', 'stay', 'reservation', 'createdAt', 'updatedAt'])
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.number is string && data.number.size() >= 1 && data.number.size() <= 20
+        && data.floor is int && data.floor >= 1 && data.floor <= 50
+        && data.type in ['Standard', 'Deluxe', 'VIP']
+        && data.pricePerNight is number && data.pricePerNight > 0 && data.pricePerNight <= 100000000
+        && data.status in ['available', 'occupied', 'reserved', 'cleaning']
+        && (!('stay' in data) || isValidStay(data.stay))
+        && (!('reservation' in data) || isValidReservation(data.reservation))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTable(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'zone', 'capacity', 'status', 'items', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'zone', 'capacity', 'status', 'items', 'startedAt', 'createdAt', 'updatedAt'])
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 40
+        && data.zone in ['Sảnh chính', 'Sân vườn']
+        && data.capacity is int && data.capacity >= 1 && data.capacity <= 50
+        && data.status in ['empty', 'serving']
+        && isValidOrderItemsList(data.items)
+        && (!('startedAt' in data) || (data.startedAt is string && data.startedAt.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMenuItem(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'category', 'price', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'category', 'price', 'status', 'createdAt', 'updatedAt'])
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.category in ['Khai vị', 'Món chính', 'Đồ uống', 'Tráng miệng']
+        && data.price is number && data.price > 0 && data.price <= 50000000
+        && data.status in ['available', 'out_of_stock']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvoiceDetails(details) {
+      return details is map
+        && details.keys().hasOnly(['nights', 'pricePerNight', 'restaurantItems', 'chargedTables'])
+        && (!('nights' in details) || (details.nights is int && details.nights >= 1 && details.nights <= 365))
+        && (!('pricePerNight' in details) || (details.pricePerNight is number && details.pricePerNight >= 0))
+        && (!('restaurantItems' in details) || isValidOrderItemsList(details.restaurantItems))
+        && (!('chargedTables' in details) || isValidChargesList(details.chargedTables));
+    }
+
+    function isValidInvoice(data) {
+      return data.keys().hasAll([
+          'ownerId', 'code', 'source', 'customerOrTable', 'paidAt',
+          'paymentMethod', 'roomAmount', 'restaurantAmount', 'totalAmount', 'details', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'code', 'source', 'customerOrTable', 'roomNumber', 'paidAt',
+          'paymentMethod', 'roomAmount', 'restaurantAmount', 'totalAmount', 'details', 'createdAt'
+        ])
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.code is string && data.code.size() >= 4 && data.code.size() <= 32
+        && data.source in ['room', 'restaurant', 'combo']
+        && data.customerOrTable is string && data.customerOrTable.size() >= 1 && data.customerOrTable.size() <= 120
+        && (!('roomNumber' in data) || (data.roomNumber is string && data.roomNumber.size() <= 20))
+        && data.paidAt is string && data.paidAt.size() >= 10 && data.paidAt.size() <= 40
+        && data.paymentMethod in ['cash', 'transfer']
+        && data.roomAmount is number && data.roomAmount >= 0
+        && data.restaurantAmount is number && data.restaurantAmount >= 0
+        && data.totalAmount is number && data.totalAmount >= 0
+        && isValidInvoiceDetails(data.details)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidActivity(data) {
+      return data.keys().hasAll(['ownerId', 'type', 'title', 'subtitle', 'occurredAt', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'type', 'title', 'subtitle', 'amount', 'occurredAt', 'createdAt'])
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.type in ['checkin', 'checkout', 'table_pay', 'charge_to_room', 'cleaning_done']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.subtitle is string && data.subtitle.size() >= 1 && data.subtitle.size() <= 200
+        && (!('amount' in data) || (data.amount is number && data.amount >= 0))
+        && data.occurredAt is string && data.occurredAt.size() >= 10 && data.occurredAt.size() <= 40
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /workspaces/{workspaceId} {
+      allow get: if isVerifiedUser() && isValidId(workspaceId) && workspaceId == request.auth.uid;
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(workspaceId)
+        && workspaceId == request.auth.uid
+        && isValidWorkspace(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(workspaceId)
+        && workspaceId == request.auth.uid
+        && isValidWorkspace(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['seeded', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /rooms/{roomId} {
+      allow get: if isVerifiedUser() && isValidId(roomId) && isOwnerData(existing());
+      allow list: if isVerifiedUser() && isOwnerData(existing());
+      allow create: if isVerifiedUser()
+        && isValidId(roomId)
+        && isValidRoom(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(roomId)
+        && isOwnerData(existing())
+        && isValidRoom(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['number', 'floor', 'type', 'pricePerNight', 'updatedAt'])
+          || (
+            existing().status in ['available', 'reserved']
+            && incoming().status == 'occupied'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'stay', 'reservation', 'updatedAt'])
+          )
+          || (
+            existing().status == 'available'
+            && incoming().status == 'reserved'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reservation', 'updatedAt'])
+          )
+          || (
+            existing().status == 'reserved'
+            && incoming().status == 'available'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reservation', 'updatedAt'])
+          )
+          || (
+            existing().status == 'occupied'
+            && incoming().status == 'occupied'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['stay', 'updatedAt'])
+          )
+          || (
+            existing().status == 'occupied'
+            && incoming().status == 'cleaning'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'stay', 'updatedAt'])
+          )
+          || (
+            existing().status == 'cleaning'
+            && incoming().status == 'available'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(roomId) && isOwnerData(existing());
+    }
+
+    match /tables/{tableId} {
+      allow get: if isVerifiedUser() && isValidId(tableId) && isOwnerData(existing());
+      allow list: if isVerifiedUser() && isOwnerData(existing());
+      allow create: if isVerifiedUser()
+        && isValidId(tableId)
+        && isValidTable(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(tableId)
+        && isOwnerData(existing())
+        && isValidTable(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'items', 'startedAt', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(tableId) && isOwnerData(existing());
+    }
+
+    match /menu/{menuItemId} {
+      allow get: if isVerifiedUser() && isValidId(menuItemId) && isOwnerData(existing());
+      allow list: if isVerifiedUser() && isOwnerData(existing());
+      allow create: if isVerifiedUser()
+        && isValidId(menuItemId)
+        && isValidMenuItem(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(menuItemId)
+        && isOwnerData(existing())
+        && isValidMenuItem(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'price', 'status', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser() && isValidId(menuItemId) && isOwnerData(existing());
+    }
+
+    match /invoices/{invoiceId} {
+      allow get: if isVerifiedUser() && isValidId(invoiceId) && isOwnerData(existing());
+      allow list: if isVerifiedUser() && isOwnerData(existing());
+      allow create: if isVerifiedUser()
+        && isValidId(invoiceId)
+        && isValidInvoice(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(invoiceId) && isOwnerData(existing());
+    }
+
+    match /activities/{activityId} {
+      allow get: if isVerifiedUser() && isValidId(activityId) && isOwnerData(existing());
+      allow list: if isVerifiedUser() && isOwnerData(existing());
+      allow create: if isVerifiedUser()
+        && isValidId(activityId)
+        && isValidActivity(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(activityId) && isOwnerData(existing());
+    }
+  }
+}

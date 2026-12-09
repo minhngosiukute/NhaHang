@@ -31,7 +31,7 @@ interface PosViewProps {
   onAddItem: (tableId: string, menuItem: MenuItem) => void;
   onUpdateQty: (tableId: string, menuItemId: string, delta: number) => void;
   onRemoveItem: (tableId: string, menuItemId: string) => void;
-  onPayTable: (tableId: string, method: PaymentMethod) => Invoice | null;
+  onPayTable: (tableId: string, method: PaymentMethod) => Promise<Invoice | null>;
   onChargeToRoom: (tableId: string, roomId: string) => void;
   onShowToast: (
     type: 'success' | 'error' | 'info' | 'warning',
@@ -97,14 +97,15 @@ export const PosView: React.FC<PosViewProps> = ({
     return selectedTable.items.reduce((sum, i) => sum + i.price * i.quantity, 0);
   }, [selectedTable]);
 
-  const handleConfirmPayAtDesk = () => {
+  const handleConfirmPayAtDesk = async () => {
     if (!selectedTable) return;
-    const invoice = onPayTable(selectedTable.id, paymentMethod);
+    const tableName = selectedTable.name;
+    const invoice = await onPayTable(selectedTable.id, paymentMethod);
     setPayModalOpen(false);
     if (invoice) {
       onShowToast(
         'success',
-        `Đã thanh toán ${selectedTable.name}`,
+        `Đã thanh toán ${tableName}`,
         `Hóa đơn ${invoice.code} · ${formatVND(invoice.totalAmount)}`
       );
       onOpenInvoice(invoice);

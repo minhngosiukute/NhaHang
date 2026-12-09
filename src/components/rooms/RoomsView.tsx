@@ -48,7 +48,7 @@ interface RoomsViewProps {
     }
   ) => void;
   onCancelReservation: (roomId: string) => void;
-  onCheckOut: (roomId: string, method: PaymentMethod) => Invoice | null;
+  onCheckOut: (roomId: string, method: PaymentMethod) => Promise<Invoice | null>;
   onCompleteCleaning: (roomId: string) => void;
   onShowToast: (
     type: 'success' | 'error' | 'info' | 'warning',
@@ -234,14 +234,15 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     closeModal();
   };
 
-  const handleCheckOutSubmit = () => {
+  const handleCheckOutSubmit = async () => {
     if (!selectedRoom) return;
-    const invoice = onCheckOut(selectedRoom.id, paymentMethod);
+    const roomNumber = selectedRoom.number;
+    const invoice = await onCheckOut(selectedRoom.id, paymentMethod);
     closeModal();
     if (invoice) {
       onShowToast(
         'success',
-        `Thanh toán & Check-out Phòng ${selectedRoom.number} thành công`,
+        `Thanh toán & Check-out Phòng ${roomNumber} thành công`,
         `Hóa đơn ${invoice.code} · ${formatVND(invoice.totalAmount)} · Phòng chuyển sang Đang dọn dẹp.`
       );
       onOpenInvoice(invoice);

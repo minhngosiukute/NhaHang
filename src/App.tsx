@@ -1,9 +1,14 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { User, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import {
   BedDouble,
   BookOpen,
   Building2,
+  Database,
   LayoutDashboard,
+  Loader2,
+  LogIn,
+  LogOut,
   Menu,
   ReceiptText,
   RotateCcw,
@@ -18,6 +23,7 @@ import { RoomsView } from './components/rooms/RoomsView';
 import { ConfirmModal } from './components/ui/ConfirmModal';
 import { InvoiceDetailModal } from './components/ui/InvoiceDetailModal';
 import { ToastContainer } from './components/ui/ToastContainer';
+import { auth, googleProvider } from './firebase';
 import { useHospitalityStore } from './hooks/useHospitalityStore';
 import { Invoice, NavSection, ToastMessage } from './types';
 import { generateId } from './utils/format';
@@ -58,11 +64,25 @@ const SECTION_TITLES: Record<NavSection, { title: string; subtitle: string }> = 
 };
 
 export default function App() {
-  const store = useHospitalityStore();
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
+  const [authError, setAuthError] = useState('');
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  const store = useHospitalityStore(user, authReady);
   const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [viewingInvoice, setViewingInvoice] = useState<Invoice | null>(null);
 
   const dismissToast = useCallback((id: string) => {
@@ -70,11 +90,7 @@ export default function App() {
   }, []);
 
   const showToast = useCallback(
-    (
-      type: ToastMessage['type'],
-      title: string,
-      description?: string
-    ) => {
+    (type: ToastMessage['type'], title: string, description?: string) => {
       const id = generateId('toast');
       setToasts((prev) => [...prev, { id, type, title, description }]);
       window.setTimeout(() => {
@@ -84,13 +100,43 @@ export default function App() {
     []
   );
 
-  const handleConfirmReset = () => {
-    store.resetSeedData();
-    showToast(
-      'success',
-      'Đã khôi phục dữ liệu mẫu',
-      'Toàn bộ phòng, bàn ăn, thực đơn và hóa đơn đã trở về trạng thái mặc định.'
-    );
+  const handleGoogleSignIn = async () => {
+    setSigningIn(true);
+    setAuthError('');
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (!msg.includes('popup-closed-by-user')) {
+        setAuthError('Không thể đăng nhập bằng Google. Vui lòng thử lại.');
+      }
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await signOut(auth);
+      setViewingInvoice(null);
+      showToast('info', 'Đã đăng xuất khỏi tài khoản');
+    } catch {
+      showToast('error', 'Không thể đăng xuất, vui lòng thử lại.');
+    }
+  };
+
+  const handleConfirmReset = async () => {
+    setResetting(true);
+    try {
+      await store.resetSeedData();
+      showToast(
+        'success',
+        'Đã khôi phục dữ liệu mẫu trên Cloud',
+        'Toàn bộ phòng, bàn ăn, thực đơn và hóa đơn mẫu đã được lưu vào Firebase Firestore.'
+      );
+    } finally {
+      setResetting(false);
+    }
   };
 
   const todayFormatted = new Intl.DateTimeFormat('vi-VN', {
@@ -106,6 +152,74 @@ export default function App() {
     setActiveSection(id);
     setMobileMenuOpen(false);
   };
+
+  // Auth loading gate
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3 text-slate-600">
+          <Loader2 className="w-7 h-7 animate-spin text-teal-700" />
+          <p className="text-sm font-medium">Đang kết nối hệ thống cơ sở dữ liệu...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Unauthenticated sign-in gate
+  if (!user) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-8 space-y-6">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 rounded-xl bg-teal-700 text-white flex items-center justify-center shrink-0">
+              <Building2 className="w-6 h-6" />
+            </div>
+            <div>
+              <h1 className="text-xl font-bold text-slate-900 tracking-tight">An Nhiên HMS</h1>
+              <p className="text-xs text-slate-500">Quản lý Khách sạn &amp; Nhà hàng</p>
+            </div>
+          </div>
+
+          <div className="space-y-2 border-t border-slate-100 pt-5">
+            <h2 className="text-base font-semibold text-slate-900">
+              Đăng nhập để đồng bộ dữ liệu đám mây
+            </h2>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              Dữ liệu phòng nghỉ, bàn ăn, thực đơn và lịch sử hóa đơn được lưu trực tiếp trên{' '}
+              <span className="font-medium text-slate-800">Firebase Firestore</span>, giúp bạn truy
+              cập từ mọi thiết bị và không bị mất khi xóa bộ nhớ trình duyệt.
+            </p>
+          </div>
+
+          {authError && (
+            <div className="bg-red-50 border border-red-200 text-red-700 text-xs rounded-lg px-3.5 py-2.5">
+              {authError}
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={signingIn}
+            onClick={handleGoogleSignIn}
+            className="w-full inline-flex items-center justify-center gap-2.5 px-5 py-3 text-sm font-semibold text-white bg-teal-700 rounded-xl hover:bg-teal-800 disabled:opacity-60 transition-colors"
+          >
+            {signingIn ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <LogIn className="w-4 h-4" />
+            )}
+            <span>{signingIn ? 'Đang đăng nhập...' : 'Đăng nhập bằng Google'}</span>
+          </button>
+
+          <div className="flex items-center gap-2 text-xs text-slate-400 pt-1">
+            <Database className="w-3.5 h-3.5 shrink-0" />
+            <span>Dữ liệu khởi tạo mẫu sẵn sàng ngay sau khi đăng nhập lần đầu.</span>
+          </div>
+        </div>
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
@@ -175,15 +289,34 @@ export default function App() {
           })}
         </nav>
 
-        {/* Bottom Reset Seed Data Button */}
-        <div className="p-3 border-t border-slate-200">
+        {/* Bottom User Info + Reset Seed Data */}
+        <div className="p-3 border-t border-slate-200 space-y-2.5">
+          <div className="px-2 py-1.5 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-slate-800 truncate">
+                {user.displayName || 'Người dùng'}
+              </div>
+              <div className="text-[11px] text-slate-500 truncate">{user.email}</div>
+            </div>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              title="Đăng xuất"
+              aria-label="Đăng xuất"
+              className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors shrink-0"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
+
           <button
             type="button"
+            disabled={resetting}
             onClick={() => setResetConfirmOpen(true)}
-            className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-medium text-slate-600 bg-slate-50 border border-slate-200 rounded-lg hover:bg-slate-100 hover:text-slate-900 transition-colors whitespace-nowrap"
+            className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-medium text-slate-600 bg-slate-50 border border-slate-200 rounded-lg hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50 transition-colors whitespace-nowrap"
           >
-            <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-            <span>Khôi phục dữ liệu mẫu</span>
+            <RotateCcw className={`w-3.5 h-3.5 shrink-0 ${resetting ? 'animate-spin' : ''}`} />
+            <span>{resetting ? 'Đang khôi phục...' : 'Khôi phục dữ liệu mẫu'}</span>
           </button>
         </div>
       </aside>
@@ -212,9 +345,7 @@ export default function App() {
           </div>
 
           <div className="text-right shrink-0 hidden md:block">
-            <div className="text-xs font-medium text-slate-700 capitalize">
-              {todayFormatted}
-            </div>
+            <div className="text-xs font-medium text-slate-700 capitalize">{todayFormatted}</div>
             <div className="text-[11px] text-slate-400 tabular-nums mt-0.5">
               {store.state.rooms.filter((r) => r.status === 'occupied').length} phòng đang ở ·{' '}
               {store.state.tables.filter((t) => t.status === 'serving').length} bàn đang phục vụ
@@ -224,58 +355,69 @@ export default function App() {
 
         {/* Active Module Viewport */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
-          {activeSection === 'dashboard' && (
-            <DashboardView state={store.state} onNavigate={setActiveSection} />
-          )}
+          {store.loading ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-12 flex flex-col items-center justify-center gap-3">
+              <Loader2 className="w-7 h-7 animate-spin text-teal-700" />
+              <p className="text-sm font-medium text-slate-600">
+                Đang đồng bộ dữ liệu từ Firebase Firestore...
+              </p>
+            </div>
+          ) : (
+            <>
+              {activeSection === 'dashboard' && (
+                <DashboardView state={store.state} onNavigate={setActiveSection} />
+              )}
 
-          {activeSection === 'rooms' && (
-            <RoomsView
-              rooms={store.state.rooms}
-              onCheckIn={store.checkInRoom}
-              onReserve={store.reserveRoom}
-              onCancelReservation={store.cancelReservation}
-              onCheckOut={store.checkOutRoom}
-              onCompleteCleaning={store.completeCleaning}
-              onShowToast={showToast}
-              onOpenInvoice={setViewingInvoice}
-            />
-          )}
+              {activeSection === 'rooms' && (
+                <RoomsView
+                  rooms={store.state.rooms}
+                  onCheckIn={store.checkInRoom}
+                  onReserve={store.reserveRoom}
+                  onCancelReservation={store.cancelReservation}
+                  onCheckOut={store.checkOutRoom}
+                  onCompleteCleaning={store.completeCleaning}
+                  onShowToast={showToast}
+                  onOpenInvoice={setViewingInvoice}
+                />
+              )}
 
-          {activeSection === 'pos' && (
-            <PosView
-              tables={store.state.tables}
-              menu={store.state.menu}
-              rooms={store.state.rooms}
-              onAddItem={store.addItemToTable}
-              onUpdateQty={store.updateTableItemQuantity}
-              onRemoveItem={store.removeTableItem}
-              onPayTable={store.payTableAtDesk}
-              onChargeToRoom={store.chargeTableToRoom}
-              onShowToast={showToast}
-              onOpenInvoice={setViewingInvoice}
-            />
-          )}
+              {activeSection === 'pos' && (
+                <PosView
+                  tables={store.state.tables}
+                  menu={store.state.menu}
+                  rooms={store.state.rooms}
+                  onAddItem={store.addItemToTable}
+                  onUpdateQty={store.updateTableItemQuantity}
+                  onRemoveItem={store.removeTableItem}
+                  onPayTable={store.payTableAtDesk}
+                  onChargeToRoom={store.chargeTableToRoom}
+                  onShowToast={showToast}
+                  onOpenInvoice={setViewingInvoice}
+                />
+              )}
 
-          {activeSection === 'catalog' && (
-            <CatalogView
-              rooms={store.state.rooms}
-              menu={store.state.menu}
-              onAddRoom={store.addRoom}
-              onUpdateRoom={store.updateRoom}
-              onDeleteRoom={store.deleteRoom}
-              onAddMenuItem={store.addMenuItem}
-              onUpdateMenuItem={store.updateMenuItem}
-              onToggleMenuStatus={store.toggleMenuItemStatus}
-              onDeleteMenuItem={store.deleteMenuItem}
-              onShowToast={showToast}
-            />
-          )}
+              {activeSection === 'catalog' && (
+                <CatalogView
+                  rooms={store.state.rooms}
+                  menu={store.state.menu}
+                  onAddRoom={store.addRoom}
+                  onUpdateRoom={store.updateRoom}
+                  onDeleteRoom={store.deleteRoom}
+                  onAddMenuItem={store.addMenuItem}
+                  onUpdateMenuItem={store.updateMenuItem}
+                  onToggleMenuStatus={store.toggleMenuItemStatus}
+                  onDeleteMenuItem={store.deleteMenuItem}
+                  onShowToast={showToast}
+                />
+              )}
 
-          {activeSection === 'invoices' && (
-            <InvoicesView
-              invoices={store.state.invoices}
-              onOpenInvoice={setViewingInvoice}
-            />
+              {activeSection === 'invoices' && (
+                <InvoicesView
+                  invoices={store.state.invoices}
+                  onOpenInvoice={setViewingInvoice}
+                />
+              )}
+            </>
           )}
         </main>
       </div>
@@ -286,7 +428,7 @@ export default function App() {
         onClose={() => setResetConfirmOpen(false)}
         onConfirm={handleConfirmReset}
         title="Khôi phục dữ liệu mẫu"
-        message="Thao tác này sẽ xóa toàn bộ thay đổi hiện tại và khôi phục lại danh sách phòng, bàn ăn, thực đơn và lịch sử hóa đơn mẫu ban đầu. Bạn có muốn tiếp tục?"
+        message="Thao tác này sẽ xóa toàn bộ thay đổi hiện tại trên cơ sở dữ liệu và khôi phục lại danh sách phòng, bàn ăn, thực đơn và lịch sử hóa đơn mẫu ban đầu. Bạn có muốn tiếp tục?"
         confirmLabel="Khôi phục ngay"
         variant="danger"
       />
