@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { signOut } from 'firebase/auth';
 import {
   BedDouble,
   BookOpen,
@@ -26,7 +25,6 @@ import { ConfirmModal } from './components/ui/ConfirmModal';
 import { InvoiceDetailModal } from './components/ui/InvoiceDetailModal';
 import { ToastContainer } from './components/ui/ToastContainer';
 import { UsersManagementView } from './components/users/UsersManagementView';
-import { auth } from './firebase';
 import { useAuthProfile } from './hooks/useAuthProfile';
 import { useHospitalityStore } from './hooks/useHospitalityStore';
 import { Invoice, NavSection, ToastMessage, UserProfile } from './types';
@@ -108,8 +106,9 @@ const SECTION_TITLES: Record<NavSection, { title: string; subtitle: string }> = 
 };
 
 export default function App() {
-  const { user, authReady, profile, profileReady } = useAuthProfile();
-  const store = useHospitalityStore(user, profile, authReady);
+  const { uid, authReady, profile, profileReady, activateCustomSession, signOutAll } =
+    useAuthProfile();
+  const store = useHospitalityStore(uid, profile, authReady);
 
   const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -167,7 +166,7 @@ export default function App() {
 
   const handleSignOut = async () => {
     try {
-      await signOut(auth);
+      await signOutAll();
       setViewingInvoice(null);
       setMobileMenuOpen(false);
       showToast('info', 'Đã đăng xuất khỏi tài khoản');
@@ -212,7 +211,7 @@ export default function App() {
   }).format(new Date());
 
   // 1. Auth / Profile loading gate
-  if (!authReady || (user && !profileReady)) {
+  if (!authReady || (Boolean(uid) && !profileReady)) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
         <div className="flex flex-col items-center gap-3 text-slate-600">
@@ -224,10 +223,10 @@ export default function App() {
   }
 
   // 2. Unauthenticated login gate (hide sidebar & main content)
-  if (!user) {
+  if (!uid) {
     return (
       <>
-        <LoginView />
+        <LoginView onCustomAuthSuccess={activateCustomSession} />
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
       </>
     );

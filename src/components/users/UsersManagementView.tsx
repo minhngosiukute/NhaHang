@@ -31,6 +31,11 @@ import {
 } from '../../firebase';
 import { UserInvite, UserPermissions, UserProfile, UserRole } from '../../types';
 import {
+  createCustomAuthUserByAdmin,
+  deleteCustomAuthArtifacts,
+  isOperationNotAllowedError,
+} from '../../utils/customAuth';
+import {
   getDefaultPermissionsForRole,
   getFirebaseAuthErrorMessageVN,
   PERMISSION_DEFINITIONS,
@@ -115,6 +120,8 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
                 manageInvoices: Boolean(data.permissions?.manageInvoices),
                 resetData: Boolean(data.permissions?.resetData),
               },
+              authType: data.authType === 'custom' ? 'custom' : 'firebase',
+              ...(data.passwordHash ? { passwordHash: String(data.passwordHash) } : {}),
             } as UserProfile;
           })
           .sort((a, b) => {
@@ -327,6 +334,8 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
             role: newRole,
             isActive: true,
             permissions: newPermissions,
+            authType: 'firebase',
+            createdBy: currentUserProfile.uid,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -338,7 +347,32 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
           );
           setAddModalOpen(false);
         } catch (authErr) {
-          setFormError(getFirebaseAuthErrorMessageVN(authErr));
+          if (isOperationNotAllowedError(authErr)) {
+            try {
+              await createCustomAuthUserByAdmin({
+                email: normalizedEmail,
+                password: newPassword,
+                displayName: trimmedName,
+                role: newRole,
+                permissions: newPermissions,
+                createdByUid: currentUserProfile.uid,
+              });
+              onShowToast(
+                'success',
+                `Đã tạo tài khoản cho ${trimmedName}`,
+                `${normalizedEmail} đã sẵn sàng đăng nhập ngay bằng Email & Mật khẩu.`
+              );
+              setAddModalOpen(false);
+            } catch (customErr) {
+              setFormError(
+                customErr instanceof Error
+                  ? customErr.message
+                  : 'Không thể tạo tài khoản mới. Vui lòng thử lại.'
+              );
+            }
+          } else {
+            setFormError(getFirebaseAuthErrorMessageVN(authErr));
+          }
         } finally {
           await ctx.cleanup();
         }
@@ -354,7 +388,11 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
     if (!confirmDelete) return;
     try {
       if (confirmDelete.kind === 'user') {
+        const targetUser = usersList.find((u) => u.uid === confirmDelete.id);
         await deleteDoc(doc(db, 'users', confirmDelete.id));
+        if (targetUser?.authType === 'custom') {
+          await deleteCustomAuthArtifacts(targetUser.email, targetUser.passwordHash);
+        }
         onShowToast('info', `Đã xóa hồ sơ tài khoản ${confirmDelete.label}`);
       } else {
         await deleteDoc(doc(db, 'invites', confirmDelete.id));

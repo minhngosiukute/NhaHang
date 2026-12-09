@@ -2,7 +2,10 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   BedDouble,
+  Calendar,
   CalendarClock,
+  ChevronLeft,
+  ChevronRight,
   CircleDollarSign,
   UtensilsCrossed,
 } from 'lucide-react';
@@ -14,7 +17,6 @@ import {
   formatVND,
   getDateKey,
   getExpectedCheckOutDate,
-  isSameDay,
 } from '../../utils/format';
 
 interface DashboardViewProps {
@@ -22,16 +24,46 @@ interface DashboardViewProps {
   onNavigate: (section: NavSection) => void;
 }
 
+function parseDateKeyLocal(dateKey: string): Date {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  return new Date(y, (m || 1) - 1, d || 1, 12, 0, 0, 0);
+}
+
 export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate }) => {
+  const todayKey = useMemo(() => getDateKey(new Date()), []);
+  const [selectedDateKey, setSelectedDateKey] = useState<string>(() => getDateKey(new Date()));
   const [hoveredDayIndex, setHoveredDayIndex] = useState<number | null>(null);
 
-  const today = useMemo(() => new Date(), []);
+  const selectedDate = useMemo(() => parseDateKeyLocal(selectedDateKey), [selectedDateKey]);
+  const isToday = selectedDateKey === todayKey;
+
+  const selectedDateLabel = useMemo(() => {
+    const formatted = new Intl.DateTimeFormat('vi-VN', {
+      weekday: 'long',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    }).format(selectedDate);
+    return isToday ? `Hôm nay · ${formatted}` : formatted;
+  }, [selectedDate, isToday]);
+
+  const selectedShortDate = useMemo(
+    () =>
+      new Intl.DateTimeFormat('vi-VN', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+      }).format(selectedDate),
+    [selectedDate]
+  );
 
   const stats = useMemo(() => {
-    const todayInvoices = state.invoices.filter((inv) => isSameDay(inv.paidAt, today));
-    const todayRevenue = todayInvoices.reduce((sum, inv) => sum + inv.totalAmount, 0);
-    const todayHotelRevenue = todayInvoices.reduce((sum, inv) => sum + inv.roomAmount, 0);
-    const todayRestaurantRevenue = todayInvoices.reduce(
+    const selectedInvoices = state.invoices.filter(
+      (inv) => getDateKey(new Date(inv.paidAt)) === selectedDateKey
+    );
+    const dayRevenue = selectedInvoices.reduce((sum, inv) => sum + inv.totalAmount, 0);
+    const dayHotelRevenue = selectedInvoices.reduce((sum, inv) => sum + inv.roomAmount, 0);
+    const dayRestaurantRevenue = selectedInvoices.reduce(
       (sum, inv) => sum + inv.restaurantAmount,
       0
     );
@@ -52,14 +84,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
 
     const expectedCheckOuts = occupiedRooms.filter((r) => {
       if (!r.stay) return false;
-      const expected = getExpectedCheckOutDate(r.stay.checkInAt, r.stay.nights);
-      return getDateKey(expected) <= getDateKey(today);
+      const expectedKey = getDateKey(getExpectedCheckOutDate(r.stay.checkInAt, r.stay.nights));
+      return isToday ? expectedKey <= selectedDateKey : expectedKey === selectedDateKey;
     });
 
     return {
-      todayRevenue,
-      todayHotelRevenue,
-      todayRestaurantRevenue,
+      invoiceCount: selectedInvoices.length,
+      dayRevenue,
+      dayHotelRevenue,
+      dayRestaurantRevenue,
       totalRooms,
       occupiedCount: occupiedRooms.length,
       availableRooms,
@@ -70,9 +103,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
       servingSubtotal,
       expectedCheckOuts,
     };
-  }, [state.invoices, state.rooms, state.tables, today]);
+  }, [state.invoices, state.rooms, state.tables, selectedDateKey, isToday]);
 
-  // 7-day comparison data (Hotel vs Restaurant)
+  // 7-day comparison data ending on selectedDate
   const chartDays = useMemo(() => {
     const days: {
       dateKey: string;
@@ -83,10 +116,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
     }[] = [];
 
     for (let i = 6; i >= 0; i--) {
-      const d = addDays(today, -i);
+      const d = addDays(selectedDate, -i);
       const key = getDateKey(d);
       const dayLabel =
-        i === 0
+        key === todayKey
           ? 'Hôm nay'
           : new Intl.DateTimeFormat('vi-VN', { weekday: 'short' }).format(d);
       const fullDate = new Intl.DateTimeFormat('vi-VN', {
@@ -110,37 +143,111 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
       });
     }
     return days;
-  }, [state.invoices, today]);
+  }, [state.invoices, selectedDate, todayKey]);
 
   const maxChartValue = useMemo(() => {
     const maxVal = Math.max(
       ...chartDays.map((d) => Math.max(d.hotel, d.restaurant)),
       1_000_000
     );
-    // Round up nicely to nearest million
     return Math.ceil(maxVal / 1_000_000) * 1_000_000;
   }, [chartDays]);
 
-  const recentActivities = useMemo(() => state.activities.slice(0, 5), [state.activities]);
+  const dayActivities = useMemo(
+    () =>
+      state.activities
+        .filter((act) => getDateKey(new Date(act.createdAt)) === selectedDateKey)
+        .slice(0, 5),
+    [state.activities, selectedDateKey]
+  );
+
+  const shiftDate = (deltaDays: number) => {
+    const next = addDays(selectedDate, deltaDays);
+    setSelectedDateKey(getDateKey(next));
+  };
 
   return (
     <div className="space-y-6">
+      {/* Date Filter Bar */}
+      <div className="bg-white border border-slate-200 rounded-xl px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-9 h-9 rounded-lg bg-teal-50 border border-teal-100 text-teal-700 flex items-center justify-center shrink-0">
+            <Calendar className="w-4.5 h-4.5" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-sm font-semibold text-slate-900 capitalize truncate">
+              {selectedDateLabel}
+            </div>
+            <div className="text-xs text-slate-500 truncate">
+              Tra cứu doanh thu, check-out dự kiến và hoạt động theo ngày được chọn
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap shrink-0">
+          <button
+            type="button"
+            onClick={() => shiftDate(-1)}
+            aria-label="Ngày trước"
+            title="Ngày trước"
+            className="p-2 text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+
+          <input
+            type="date"
+            value={selectedDateKey}
+            onChange={(e) => {
+              if (e.target.value) setSelectedDateKey(e.target.value);
+            }}
+            aria-label="Chọn ngày tra cứu"
+            className="px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 font-mono tabular-nums"
+          />
+
+          <button
+            type="button"
+            onClick={() => shiftDate(1)}
+            aria-label="Ngày sau"
+            title="Ngày sau"
+            className="p-2 text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            disabled={isToday}
+            onClick={() => setSelectedDateKey(todayKey)}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+              isToday
+                ? 'bg-teal-50 text-teal-700 border-teal-200 cursor-default'
+                : 'bg-teal-700 text-white border-teal-700 hover:bg-teal-800'
+            }`}
+          >
+            Hôm nay
+          </button>
+        </div>
+      </div>
+
       {/* 4 KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between">
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-slate-500">Doanh thu hôm nay</span>
-            <div className="w-9 h-9 rounded-lg bg-teal-50 border border-teal-100 text-teal-700 flex items-center justify-center">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-medium text-slate-500">
+              {isToday ? 'Doanh thu hôm nay' : `Doanh thu (${selectedShortDate})`}
+            </span>
+            <div className="w-9 h-9 rounded-lg bg-teal-50 border border-teal-100 text-teal-700 flex items-center justify-center shrink-0">
               <CircleDollarSign className="w-5 h-5" />
             </div>
           </div>
           <div className="mt-3">
             <div className="text-2xl font-bold text-slate-900 font-mono tabular-nums tracking-tight">
-              {formatVND(stats.todayRevenue)}
+              {formatVND(stats.dayRevenue)}
             </div>
             <p className="text-xs text-slate-500 mt-1.5 tabular-nums">
-              Phòng: {formatShortVND(stats.todayHotelRevenue)} · Nhà hàng:{' '}
-              {formatShortVND(stats.todayRestaurantRevenue)}
+              Phòng: {formatShortVND(stats.dayHotelRevenue)} · Nhà hàng:{' '}
+              {formatShortVND(stats.dayRestaurantRevenue)} · {stats.invoiceCount} hóa đơn
             </p>
           </div>
         </div>
@@ -150,9 +257,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
           onClick={() => onNavigate('rooms')}
           className="text-left bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between hover:border-slate-300 transition-colors group"
         >
-          <div className="flex items-center justify-between w-full">
-            <span className="text-sm font-medium text-slate-500">Tỷ lệ lấp đầy phòng</span>
-            <div className="w-9 h-9 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center group-hover:bg-teal-50 group-hover:text-teal-700 transition-colors">
+          <div className="flex items-center justify-between w-full gap-2">
+            <span className="text-sm font-medium text-slate-500">
+              {isToday ? 'Tỷ lệ lấp đầy phòng' : 'Tỷ lệ lấp đầy (hiện tại)'}
+            </span>
+            <div className="w-9 h-9 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center group-hover:bg-teal-50 group-hover:text-teal-700 transition-colors shrink-0">
               <BedDouble className="w-5 h-5" />
             </div>
           </div>
@@ -176,9 +285,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
           onClick={() => onNavigate('pos')}
           className="text-left bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between hover:border-slate-300 transition-colors group"
         >
-          <div className="flex items-center justify-between w-full">
-            <span className="text-sm font-medium text-slate-500">Bàn đang phục vụ</span>
-            <div className="w-9 h-9 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center group-hover:bg-teal-50 group-hover:text-teal-700 transition-colors">
+          <div className="flex items-center justify-between w-full gap-2">
+            <span className="text-sm font-medium text-slate-500">
+              {isToday ? 'Bàn đang phục vụ' : 'Bàn đang phục vụ (hiện tại)'}
+            </span>
+            <div className="w-9 h-9 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center group-hover:bg-teal-50 group-hover:text-teal-700 transition-colors shrink-0">
               <UtensilsCrossed className="w-5 h-5" />
             </div>
           </div>
@@ -200,9 +311,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
           onClick={() => onNavigate('rooms')}
           className="text-left bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between hover:border-slate-300 transition-colors group"
         >
-          <div className="flex items-center justify-between w-full">
-            <span className="text-sm font-medium text-slate-500">Check-out dự kiến hôm nay</span>
-            <div className="w-9 h-9 rounded-lg bg-amber-50 border border-amber-100 text-amber-700 flex items-center justify-center">
+          <div className="flex items-center justify-between w-full gap-2">
+            <span className="text-sm font-medium text-slate-500">
+              {isToday
+                ? 'Check-out dự kiến hôm nay'
+                : `Check-out dự kiến (${selectedShortDate})`}
+            </span>
+            <div className="w-9 h-9 rounded-lg bg-amber-50 border border-amber-100 text-amber-700 flex items-center justify-center shrink-0">
               <CalendarClock className="w-5 h-5" />
             </div>
           </div>
@@ -216,23 +331,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
             <p className="text-xs text-slate-500 mt-1.5 truncate">
               {stats.expectedCheckOuts.length > 0
                 ? `Phòng: ${stats.expectedCheckOuts.map((r) => r.number).join(', ')}`
-                : 'Không có phòng cần trả hôm nay'}
+                : isToday
+                  ? 'Không có phòng cần trả hôm nay'
+                  : `Không có phòng trả ngày ${selectedShortDate}`}
             </p>
           </div>
         </button>
       </div>
 
-      {/* Main Content Split: 7-Day Chart + 5 Recent Activities */}
+      {/* Main Content Split: 7-Day Chart + Daily Activities */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
         {/* 7-day Bar Chart */}
         <div className="xl:col-span-8 bg-white border border-slate-200 rounded-xl p-6 flex flex-col">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-100">
             <div>
               <h3 className="text-base font-semibold text-slate-900">
-                So sánh doanh thu Khách sạn &amp; Nhà hàng (7 ngày gần nhất)
+                {isToday
+                  ? 'So sánh doanh thu Khách sạn & Nhà hàng (7 ngày gần nhất)'
+                  : `So sánh doanh thu Khách sạn & Nhà hàng (7 ngày đến ${selectedShortDate})`}
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Thống kê dựa trên các hóa đơn đã thanh toán theo từng ngày
+                Thống kê hóa đơn đã thanh toán · Bấm vào cột ngày để xem chi tiết ngày đó
               </p>
             </div>
             <div className="flex items-center gap-5 text-xs font-medium text-slate-600 shrink-0">
@@ -271,11 +390,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
                 const hotelPct = Math.round((day.hotel / maxChartValue) * 100);
                 const restPct = Math.round((day.restaurant / maxChartValue) * 100);
                 const isHovered = hoveredDayIndex === idx;
+                const isSelectedBar = day.dateKey === selectedDateKey;
 
                 return (
                   <div
                     key={day.dateKey}
-                    className="relative flex-1 h-full flex flex-col justify-end items-center group"
+                    onClick={() => setSelectedDateKey(day.dateKey)}
+                    className="relative flex-1 h-full flex flex-col justify-end items-center group cursor-pointer"
                     onMouseEnter={() => setHoveredDayIndex(idx)}
                     onMouseLeave={() => setHoveredDayIndex(null)}
                   >
@@ -307,7 +428,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
                     )}
 
                     {/* Pair of bars */}
-                    <div className="w-full h-[88%] flex items-end justify-center gap-1 sm:gap-1.5 px-1 rounded-t-lg group-hover:bg-slate-50/80 transition-colors">
+                    <div
+                      className={`w-full h-[88%] flex items-end justify-center gap-1 sm:gap-1.5 px-1 rounded-t-lg transition-colors ${
+                        isSelectedBar
+                          ? 'bg-teal-50/70'
+                          : 'group-hover:bg-slate-50/80'
+                      }`}
+                    >
                       <div
                         className="w-3 sm:w-4 md:w-5 bg-teal-700 rounded-t transition-all duration-300"
                         style={{
@@ -328,7 +455,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
                     <div className="h-6 flex flex-col items-center justify-center mt-1">
                       <span
                         className={`text-[11px] font-medium whitespace-nowrap ${
-                          idx === 6 ? 'text-teal-700 font-semibold' : 'text-slate-500'
+                          isSelectedBar ? 'text-teal-700 font-semibold' : 'text-slate-500'
                         }`}
                       >
                         {day.fullDate}
@@ -341,14 +468,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
           </div>
         </div>
 
-        {/* 5 Recent Transactions / Activities */}
+        {/* 5 Recent Transactions / Activities for Selected Date */}
         <div className="xl:col-span-4 bg-white border border-slate-200 rounded-xl p-6 flex flex-col">
           <div className="flex items-center justify-between pb-4 border-b border-slate-100">
             <div>
               <h3 className="text-base font-semibold text-slate-900">
-                Hoạt động gần nhất
+                {isToday ? 'Hoạt động hôm nay' : `Hoạt động ngày ${selectedShortDate}`}
               </h3>
-              <p className="text-xs text-slate-500 mt-0.5">5 giao dịch và thao tác mới nhất</p>
+              <p className="text-xs text-slate-500 mt-0.5">
+                5 giao dịch và thao tác gần nhất trong ngày
+              </p>
             </div>
             <button
               type="button"
@@ -360,13 +489,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
             </button>
           </div>
 
-          {recentActivities.length === 0 ? (
-            <div className="flex-1 flex items-center justify-center py-10 text-sm text-slate-400">
-              Chưa có hoạt động nào được ghi nhận.
+          {dayActivities.length === 0 ? (
+            <div className="flex-1 flex items-center justify-center py-10 text-sm text-slate-400 text-center">
+              {isToday
+                ? 'Chưa có hoạt động nào trong ngày hôm nay.'
+                : `Không có hoạt động nào vào ngày ${selectedShortDate}.`}
             </div>
           ) : (
             <div className="divide-y divide-slate-100 mt-2">
-              {recentActivities.map((act) => (
+              {dayActivities.map((act) => (
                 <div key={act.id} className="py-3.5 flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <p className="text-sm font-medium text-slate-900 truncate">{act.title}</p>

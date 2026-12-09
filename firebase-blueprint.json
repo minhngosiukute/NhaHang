@@ -53,6 +53,22 @@
         "permissions": {
           "type": "object"
         },
+        "authType": {
+          "type": "string",
+          "enum": ["firebase", "custom"]
+        },
+        "passwordHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -63,6 +79,47 @@
         }
       },
       "required": ["uid", "email", "displayName", "role", "isActive", "permissions", "createdAt", "updatedAt"]
+    },
+    "CustomAuthCredential": {
+      "title": "CustomAuthCredential",
+      "description": "SHA-256 keyed credential lookup mapping to a custom Email/Password user ID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "CustomEmailLock": {
+      "title": "CustomEmailLock",
+      "description": "SHA-256 email uniqueness lock preventing duplicate custom auth signups.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "createdAt"]
     },
     "UserInvite": {
       "title": "UserInvite",
@@ -383,6 +440,14 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserAccount" },
       "description": "User accounts, roles, active status, and permissions."
+    },
+    "/custom_auth/{credKey}": {
+      "schema": { "$ref": "#/entities/CustomAuthCredential" },
+      "description": "SHA-256 keyed custom Email/Password credential lookup documents."
+    },
+    "/custom_emails/{emailHash}": {
+      "schema": { "$ref": "#/entities/CustomEmailLock" },
+      "description": "SHA-256 email uniqueness lock documents for custom Email/Password accounts."
     },
     "/invites/{inviteId}": {
       "schema": { "$ref": "#/entities/UserInvite" },

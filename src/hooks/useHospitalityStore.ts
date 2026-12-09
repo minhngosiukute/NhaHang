@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { User } from 'firebase/auth';
 import {
   WriteBatch,
   collection,
@@ -281,7 +280,7 @@ async function runClearTransactionDataOps(): Promise<void> {
 }
 
 export function useHospitalityStore(
-  user: User | null,
+  uid: string | null,
   profile: UserProfile | null,
   authReady: boolean
 ) {
@@ -293,7 +292,6 @@ export function useHospitalityStore(
     throw fatalError;
   }
 
-  const uid = user?.uid || null;
   const isActive = Boolean(profile?.isActive);
 
   const canReadRooms =

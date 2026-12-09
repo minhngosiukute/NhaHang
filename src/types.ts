@@ -20,6 +20,14 @@ export interface UserProfile {
   role: UserRole;
   isActive: boolean;
   permissions: UserPermissions;
+  authType?: 'firebase' | 'custom';
+  passwordHash?: string;
+}
+
+export interface CustomAuthSession {
+  uid: string;
+  email: string;
+  credKey: string;
 }
 
 export interface UserInvite {

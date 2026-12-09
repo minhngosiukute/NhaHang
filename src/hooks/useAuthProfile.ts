@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { User, onAuthStateChanged } from 'firebase/auth';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { User, onAuthStateChanged, signOut } from 'firebase/auth';
 import {
   doc,
   getDoc,
@@ -8,15 +8,24 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
-import { UserProfile } from '../types';
+import { CustomAuthSession, UserProfile } from '../types';
+import {
+  buildCustomCredentialKey,
+  clearCustomSessionStorage,
+  loadCustomSession,
+  saveCustomSession,
+} from '../utils/customAuth';
 import {
   DEFAULT_ADMIN_PERMISSIONS,
   DEFAULT_STAFF_PERMISSIONS,
 } from '../utils/permissions';
 
 export function useAuthProfile() {
-  const [user, setUser] = useState<User | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [customSession, setCustomSessionState] = useState<CustomAuthSession | null>(() =>
+    loadCustomSession()
+  );
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [profileReady, setProfileReady] = useState(false);
   const [fatalError, setFatalError] = useState<Error | null>(null);
@@ -26,26 +35,57 @@ export function useAuthProfile() {
     throw fatalError;
   }
 
+  const uid = firebaseUser?.uid || customSession?.uid || null;
+
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (nextUser) => {
-      setUser(nextUser);
+      setFirebaseUser(nextUser);
       setAuthReady(true);
-      if (!nextUser) {
-        setProfile(null);
-        setProfileReady(true);
-        provisioningRef.current = null;
-      } else {
+      if (nextUser) {
+        clearCustomSessionStorage();
+        setCustomSessionState(null);
         setProfileReady(false);
+      } else {
+        provisioningRef.current = null;
+        if (!loadCustomSession()) {
+          setProfile(null);
+          setProfileReady(true);
+        } else {
+          setProfileReady(false);
+        }
       }
     });
     return unsub;
   }, []);
 
+  const activateCustomSession = useCallback((session: CustomAuthSession) => {
+    saveCustomSession(session);
+    setCustomSessionState(session);
+    setProfileReady(false);
+  }, []);
+
+  const signOutAll = useCallback(async () => {
+    clearCustomSessionStorage();
+    setCustomSessionState(null);
+    if (auth.currentUser) {
+      await signOut(auth);
+    }
+    setProfile(null);
+    setProfileReady(true);
+  }, []);
+
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!authReady) return;
+
+    if (!uid) {
+      setProfile(null);
+      setProfileReady(true);
+      return;
+    }
 
     let cancelled = false;
-    const userRef = doc(db, 'users', user.uid);
+    setProfileReady(false);
+    const userRef = doc(db, 'users', uid);
 
     const captureError = (err: unknown, op: OperationType, path: string) => {
       try {
@@ -58,41 +98,43 @@ export function useAuthProfile() {
     };
 
     const provisionFirstLoginProfile = async () => {
-      if (provisioningRef.current === user.uid) return;
-      provisioningRef.current = user.uid;
+      if (!firebaseUser || provisioningRef.current === firebaseUser.uid) return;
+      provisioningRef.current = firebaseUser.uid;
 
       try {
         const bootstrapRef = doc(db, 'system', 'bootstrap');
         const bootstrapSnap = await getDoc(bootstrapRef);
         const batch = writeBatch(db);
 
-        const email = (user.email || `${user.uid}@user.local`).trim().toLowerCase().slice(0, 200);
+        const email = (firebaseUser.email || `${firebaseUser.uid}@user.local`)
+          .trim()
+          .toLowerCase()
+          .slice(0, 200);
         const displayName = (
-          user.displayName?.trim() ||
+          firebaseUser.displayName?.trim() ||
           email.split('@')[0] ||
           'Thành viên'
         ).slice(0, 120);
-        const photoURL = user.photoURL ? user.photoURL.slice(0, 500) : undefined;
+        const photoURL = firebaseUser.photoURL ? firebaseUser.photoURL.slice(0, 500) : undefined;
 
         if (!bootstrapSnap.exists()) {
-          // First user in the system becomes Admin
           batch.set(bootstrapRef, {
-            adminUid: user.uid,
+            adminUid: firebaseUser.uid,
             createdAt: serverTimestamp(),
           });
           batch.set(userRef, {
-            uid: user.uid,
+            uid: firebaseUser.uid,
             email,
             displayName,
             ...(photoURL ? { photoURL } : {}),
             role: 'admin',
             isActive: true,
             permissions: { ...DEFAULT_ADMIN_PERMISSIONS },
+            authType: 'firebase',
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
         } else {
-          // Check for pre-configured invite if email is verified
           let invitedData: {
             displayName?: string;
             role: 'admin' | 'staff';
@@ -100,7 +142,7 @@ export function useAuthProfile() {
             permissions: UserProfile['permissions'];
           } | null = null;
 
-          if (user.emailVerified && user.email) {
+          if (firebaseUser.emailVerified && firebaseUser.email) {
             const inviteRef = doc(db, 'invites', email);
             const inviteSnap = await getDoc(inviteRef);
             if (inviteSnap.exists()) {
@@ -116,18 +158,20 @@ export function useAuthProfile() {
           }
 
           batch.set(userRef, {
-            uid: user.uid,
+            uid: firebaseUser.uid,
             email,
-            displayName: (user.displayName?.trim() || invitedData?.displayName || displayName).slice(
-              0,
-              120
-            ),
+            displayName: (
+              firebaseUser.displayName?.trim() ||
+              invitedData?.displayName ||
+              displayName
+            ).slice(0, 120),
             ...(photoURL ? { photoURL } : {}),
             role: invitedData ? invitedData.role : 'staff',
             isActive: invitedData ? invitedData.isActive : true,
             permissions: invitedData
               ? invitedData.permissions
               : { ...DEFAULT_STAFF_PERMISSIONS },
+            authType: 'firebase',
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -136,23 +180,53 @@ export function useAuthProfile() {
         await batch.commit();
       } catch (err) {
         provisioningRef.current = null;
-        captureError(err, OperationType.WRITE, `users/${user.uid}`);
+        captureError(err, OperationType.WRITE, `users/${firebaseUser.uid}`);
       }
     };
 
     const unsub = onSnapshot(
       userRef,
-      (snap) => {
+      async (snap) => {
         if (cancelled) return;
+
         if (!snap.exists()) {
-          void provisionFirstLoginProfile();
+          if (firebaseUser) {
+            void provisionFirstLoginProfile();
+          } else {
+            // Custom Auth user deleted from Firestore
+            clearCustomSessionStorage();
+            setCustomSessionState(null);
+            setProfile(null);
+            setProfileReady(true);
+          }
           return;
         }
+
         const d = snap.data();
+
+        // Verify custom session integrity against stored credential key
+        if (!firebaseUser && customSession) {
+          const docEmail = String(d.email || '').trim().toLowerCase();
+          const docHash = String(d.passwordHash || '');
+          const expectedKey = await buildCustomCredentialKey(docEmail, docHash);
+          if (cancelled) return;
+          if (
+            d.authType !== 'custom' ||
+            docEmail !== customSession.email ||
+            expectedKey !== customSession.credKey
+          ) {
+            clearCustomSessionStorage();
+            setCustomSessionState(null);
+            setProfile(null);
+            setProfileReady(true);
+            return;
+          }
+        }
+
         setProfile({
           uid: String(d.uid || snap.id),
-          email: String(d.email || user.email || ''),
-          displayName: String(d.displayName || user.displayName || 'Thành viên'),
+          email: String(d.email || firebaseUser?.email || customSession?.email || ''),
+          displayName: String(d.displayName || firebaseUser?.displayName || 'Thành viên'),
           ...(d.photoURL ? { photoURL: String(d.photoURL) } : {}),
           role: d.role === 'admin' ? 'admin' : 'staff',
           isActive: d.isActive !== false,
@@ -165,11 +239,12 @@ export function useAuthProfile() {
             manageInvoices: Boolean(d.permissions?.manageInvoices),
             resetData: Boolean(d.permissions?.resetData),
           },
+          authType: d.authType === 'custom' ? 'custom' : 'firebase',
         });
         setProfileReady(true);
       },
       (err) => {
-        captureError(err, OperationType.GET, `users/${user.uid}`);
+        captureError(err, OperationType.GET, `users/${uid}`);
       }
     );
 
@@ -177,12 +252,16 @@ export function useAuthProfile() {
       cancelled = true;
       unsub();
     };
-  }, [authReady, user]);
+  }, [authReady, uid, firebaseUser, customSession]);
 
   return {
-    user,
+    uid,
+    firebaseUser,
+    customSession,
     authReady,
     profile,
     profileReady,
+    activateCustomSession,
+    signOutAll,
   };
 }

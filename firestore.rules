@@ -54,6 +54,23 @@ service cloud.firestore {
         );
     }
 
+    function canCustomOperate() {
+      return !isSignedIn() && exists(bootstrapDocPath());
+    }
+
+    function isValidActiveUserRef(uid) {
+      return isValidId(uid)
+        && exists(/databases/$(database)/documents/users/$(uid))
+        && get(/databases/$(database)/documents/users/$(uid)).data.isActive == true;
+    }
+
+    function isValidCustomAdminRef(uid) {
+      return isValidId(uid)
+        && exists(/databases/$(database)/documents/users/$(uid))
+        && get(/databases/$(database)/documents/users/$(uid)).data.isActive == true
+        && get(/databases/$(database)/documents/users/$(uid)).data.role == 'admin';
+    }
+
     // --- Validation Helpers ---
     function isValidPermissions(perms) {
       return perms is map
@@ -99,24 +116,41 @@ service cloud.firestore {
     function isValidBootstrap(data) {
       return data.keys().hasAll(['adminUid', 'createdAt'])
         && data.keys().hasOnly(['adminUid', 'createdAt'])
-        && data.adminUid == request.auth.uid
         && isValidId(data.adminUid)
         && data.createdAt is timestamp;
     }
 
     function isValidUserAccount(data, expectedUid) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'isActive', 'permissions', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'role', 'isActive', 'permissions', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'role', 'isActive', 'permissions', 'authType', 'passwordHash', 'createdBy', 'createdAt', 'updatedAt'])
         && data.uid == expectedUid
         && isValidId(data.uid)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && (!('authType' in data) || data.authType in ['firebase', 'custom'])
+        && (!('passwordHash' in data) || (data.passwordHash is string && data.passwordHash.size() == 64 && data.passwordHash.matches('^[a-f0-9]{64}$')))
+        && (!('createdBy' in data) || (data.createdBy is string && isValidId(data.createdBy)))
         && data.role in ['admin', 'staff']
         && data.isActive is bool
         && isValidPermissions(data.permissions)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomAuth(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCustomEmailLock(data) {
+      return data.keys().hasAll(['uid', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'createdAt'])
+        && isValidId(data.uid)
+        && data.createdAt is timestamp;
     }
 
     function isValidInvite(data, inviteEmail) {
@@ -290,42 +324,73 @@ service cloud.firestore {
 
     // --- Collection Rules ---
     match /system/bootstrap {
-      allow get: if isSignedIn();
+      allow get: if isSignedIn() || request.time != null;
       allow list: if false;
-      allow create: if isSignedIn()
-        && !exists(bootstrapDocPath())
+      allow create: if !exists(bootstrapDocPath())
         && isValidBootstrap(incoming())
         && incoming().createdAt == request.time
-        && existsAfter(userDocPath());
+        && (isSignedIn() ? incoming().adminUid == request.auth.uid : isValidId(incoming().adminUid))
+        && existsAfter(/databases/$(database)/documents/users/$(incoming().adminUid));
       allow update, delete: if false;
     }
 
+    match /custom_auth/{credKey} {
+      allow get: if isValidId(credKey);
+      allow list: if false;
+      allow create: if isValidId(credKey)
+        && isValidCustomAuth(incoming())
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/users/$(incoming().uid));
+      allow update: if false;
+      allow delete: if isAdmin() || (canCustomOperate() && isValidId(credKey));
+    }
+
+    match /custom_emails/{emailHash} {
+      allow get: if isValidId(emailHash);
+      allow list: if false;
+      allow create: if isValidId(emailHash)
+        && isValidCustomEmailLock(incoming())
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/users/$(incoming().uid));
+      allow update: if false;
+      allow delete: if isAdmin() || (canCustomOperate() && isValidId(emailHash));
+    }
+
     match /users/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && (userId == request.auth.uid || isAdmin());
-      allow list: if isAdmin();
-      allow create: if isSignedIn()
-        && isValidId(userId)
+      allow get: if isValidId(userId)
+        && (
+          isSignedIn()
+            ? (userId == request.auth.uid || isAdmin())
+            : exists(bootstrapDocPath())
+        );
+      allow list: if isSignedIn() ? isAdmin() : exists(bootstrapDocPath());
+      allow create: if isValidId(userId)
         && isValidUserAccount(incoming(), userId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
           // First admin bootstrap when system/bootstrap does not exist
           (
-            userId == request.auth.uid
+            (isSignedIn() ? userId == request.auth.uid : incoming().authType == 'custom')
             && !exists(bootstrapDocPath())
             && existsAfter(bootstrapDocPath())
             && incoming().role == 'admin'
             && incoming().isActive == true
             && isDefaultAdminPermissions(incoming().permissions)
           )
-          // Admin creating a staff/admin user account directly
+          // Firebase Auth Admin creating a staff/admin user account directly
+          || isAdmin()
+          // Custom Auth Admin creating a staff/admin user account directly
           || (
-            isAdmin()
-            && incoming().createdAt == request.time
+            canCustomOperate()
+            && incoming().authType == 'custom'
+            && 'createdBy' in incoming()
+            && isValidCustomAdminRef(incoming().createdBy)
           )
-          // Invited user claiming their pre-configured invite (verified email required)
+          // Invited user claiming their pre-configured invite (verified Google email required)
           || (
-            userId == request.auth.uid
+            isSignedIn()
+            && userId == request.auth.uid
             && exists(bootstrapDocPath())
             && request.auth.token.email_verified == true
             && request.auth.token.email is string
@@ -337,169 +402,199 @@ service cloud.firestore {
           )
           // Self-signup defaults strictly to staff with standard staff permissions
           || (
-            userId == request.auth.uid
+            (isSignedIn() ? userId == request.auth.uid : incoming().authType == 'custom')
             && exists(bootstrapDocPath())
             && incoming().role == 'staff'
             && incoming().isActive == true
             && isDefaultStaffPermissions(incoming().permissions)
           )
         );
-      allow update: if isAdmin()
-        && isValidId(userId)
+      allow update: if isValidId(userId)
         && isValidUserAccount(incoming(), userId)
         && incoming().uid == existing().uid
         && incoming().email == existing().email
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && !(userId == request.auth.uid && (incoming().role != 'admin' || incoming().isActive != true))
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'isActive', 'permissions', 'updatedAt']);
-      allow delete: if isAdmin() && isValidId(userId) && userId != request.auth.uid;
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'isActive', 'permissions', 'updatedAt'])
+        && (
+          isSignedIn()
+            ? (isAdmin() && !(userId == request.auth.uid && (incoming().role != 'admin' || incoming().isActive != true)))
+            : exists(bootstrapDocPath())
+        );
+      allow delete: if isValidId(userId)
+        && (
+          isSignedIn()
+            ? (isAdmin() && userId != request.auth.uid)
+            : exists(bootstrapDocPath())
+        );
     }
 
     match /invites/{inviteEmail} {
-      allow get: if isSignedIn()
-        && isValidInviteId(inviteEmail)
+      allow get: if isValidInviteId(inviteEmail)
         && (
-          isAdmin()
-          || (
-            request.auth.token.email_verified == true
-            && request.auth.token.email is string
-            && request.auth.token.email.lower() == inviteEmail
-          )
+          isSignedIn()
+            ? (
+              isAdmin()
+              || (
+                request.auth.token.email_verified == true
+                && request.auth.token.email is string
+                && request.auth.token.email.lower() == inviteEmail
+              )
+            )
+            : exists(bootstrapDocPath())
         );
-      allow list: if isAdmin();
-      allow create: if isAdmin()
-        && isValidInviteId(inviteEmail)
+      allow list: if isSignedIn() ? isAdmin() : exists(bootstrapDocPath());
+      allow create: if isValidInviteId(inviteEmail)
         && isValidInvite(incoming(), inviteEmail)
-        && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-      allow update: if isAdmin()
-        && isValidInviteId(inviteEmail)
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().createdBy == request.auth.uid)
+          || (canCustomOperate() && isValidCustomAdminRef(incoming().createdBy))
+        );
+      allow update: if isValidInviteId(inviteEmail)
         && isValidInvite(incoming(), inviteEmail)
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'isActive', 'permissions', 'updatedAt']);
-      allow delete: if isSignedIn()
-        && isValidInviteId(inviteEmail)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'isActive', 'permissions', 'updatedAt'])
+        && (isAdmin() || canCustomOperate());
+      allow delete: if isValidInviteId(inviteEmail)
         && (
-          isAdmin()
-          || (
-            request.auth.token.email_verified == true
-            && request.auth.token.email is string
-            && request.auth.token.email.lower() == inviteEmail
-          )
+          isSignedIn()
+            ? (
+              isAdmin()
+              || (
+                request.auth.token.email_verified == true
+                && request.auth.token.email is string
+                && request.auth.token.email.lower() == inviteEmail
+              )
+            )
+            : exists(bootstrapDocPath())
         );
     }
 
     match /workspaces/{workspaceId} {
-      allow get: if isActiveUser() && isValidId(workspaceId);
+      allow get: if isValidId(workspaceId) && (isActiveUser() || canCustomOperate());
       allow list: if false;
-      allow create: if isActiveUser()
-        && isValidId(workspaceId)
+      allow create: if isValidId(workspaceId)
         && isValidWorkspace(incoming())
-        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-      allow update: if isActiveUser()
-        && hasPermission('resetData')
-        && isValidId(workspaceId)
+        && incoming().updatedAt == request.time
+        && (
+          (isActiveUser() && incoming().ownerId == request.auth.uid)
+          || (canCustomOperate() && isValidActiveUserRef(incoming().ownerId))
+        );
+      allow update: if isValidId(workspaceId)
         && isValidWorkspace(incoming())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['seeded', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['seeded', 'updatedAt'])
+        && ((isActiveUser() && hasPermission('resetData')) || canCustomOperate());
       allow delete: if false;
     }
 
     match /rooms/{roomId} {
-      allow get: if isActiveUser()
-        && isValidId(roomId)
-        && (hasPermission('manageRooms') || hasPermission('managePos') || hasPermission('manageCatalog') || hasPermission('viewDashboard') || hasPermission('resetData'));
-      allow list: if isActiveUser()
-        && (hasPermission('manageRooms') || hasPermission('managePos') || hasPermission('manageCatalog') || hasPermission('viewDashboard') || hasPermission('resetData'));
-      allow create: if isActiveUser()
-        && (hasPermission('manageCatalog') || hasPermission('resetData'))
-        && isValidId(roomId)
+      allow get: if isValidId(roomId)
+        && (
+          (isActiveUser() && (hasPermission('manageRooms') || hasPermission('managePos') || hasPermission('manageCatalog') || hasPermission('viewDashboard') || hasPermission('resetData')))
+          || canCustomOperate()
+        );
+      allow list: if (
+          isActiveUser()
+          && (hasPermission('manageRooms') || hasPermission('managePos') || hasPermission('manageCatalog') || hasPermission('viewDashboard') || hasPermission('resetData'))
+        ) || canCustomOperate();
+      allow create: if isValidId(roomId)
         && isValidRoom(incoming())
-        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-      allow update: if isActiveUser()
-        && isValidId(roomId)
+        && incoming().updatedAt == request.time
+        && (
+          (isActiveUser() && (hasPermission('manageCatalog') || hasPermission('resetData')) && incoming().ownerId == request.auth.uid)
+          || (canCustomOperate() && isValidActiveUserRef(incoming().ownerId))
+        );
+      allow update: if isValidId(roomId)
         && isValidRoom(incoming())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
           (
-            hasPermission('manageCatalog')
+            (hasPermission('manageCatalog') || canCustomOperate())
             && incoming().diff(existing()).affectedKeys().hasOnly(['number', 'floor', 'type', 'pricePerNight', 'updatedAt'])
           )
           || (
-            hasPermission('manageRooms')
+            (hasPermission('manageRooms') || canCustomOperate())
             && existing().status in ['available', 'reserved']
             && incoming().status == 'occupied'
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'stay', 'reservation', 'updatedAt'])
           )
           || (
-            hasPermission('manageRooms')
+            (hasPermission('manageRooms') || canCustomOperate())
             && existing().status == 'available'
             && incoming().status == 'reserved'
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reservation', 'updatedAt'])
           )
           || (
-            hasPermission('manageRooms')
+            (hasPermission('manageRooms') || canCustomOperate())
             && existing().status == 'reserved'
             && incoming().status == 'available'
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reservation', 'updatedAt'])
           )
           || (
-            (hasPermission('manageRooms') || hasPermission('managePos'))
+            (hasPermission('manageRooms') || hasPermission('managePos') || canCustomOperate())
             && existing().status == 'occupied'
             && incoming().status == 'occupied'
             && incoming().diff(existing()).affectedKeys().hasOnly(['stay', 'updatedAt'])
           )
           || (
-            hasPermission('manageRooms')
+            (hasPermission('manageRooms') || canCustomOperate())
             && existing().status == 'occupied'
             && incoming().status == 'cleaning'
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'stay', 'updatedAt'])
           )
           || (
-            hasPermission('manageRooms')
+            (hasPermission('manageRooms') || canCustomOperate())
             && existing().status == 'cleaning'
             && incoming().status == 'available'
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           )
           || (
-            hasPermission('resetData')
+            (hasPermission('resetData') || canCustomOperate())
             && incoming().status == 'available'
             && !('stay' in incoming())
             && !('reservation' in incoming())
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'stay', 'reservation', 'updatedAt'])
           )
         );
-      allow delete: if isActiveUser()
-        && (hasPermission('manageCatalog') || hasPermission('resetData'))
-        && isValidId(roomId);
+      allow delete: if isValidId(roomId)
+        && ((isActiveUser() && (hasPermission('manageCatalog') || hasPermission('resetData'))) || canCustomOperate());
     }
 
     match /tables/{tableId} {
-      allow get: if isActiveUser()
-        && isValidId(tableId)
-        && (hasPermission('managePos') || hasPermission('viewDashboard') || hasPermission('resetData'));
-      allow list: if isActiveUser()
-        && (hasPermission('managePos') || hasPermission('viewDashboard') || hasPermission('resetData'));
-      allow create: if isActiveUser()
-        && (hasPermission('managePos') || hasPermission('resetData'))
-        && isValidId(tableId)
+      allow get: if isValidId(tableId)
+        && (
+          (isActiveUser() && (hasPermission('managePos') || hasPermission('viewDashboard') || hasPermission('resetData')))
+          || canCustomOperate()
+        );
+      allow list: if (
+          isActiveUser()
+          && (hasPermission('managePos') || hasPermission('viewDashboard') || hasPermission('resetData'))
+        ) || canCustomOperate();
+      allow create: if isValidId(tableId)
         && isValidTable(incoming())
-        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-      allow update: if isActiveUser()
+        && incoming().updatedAt == request.time
+        && (
+          (isActiveUser() && (hasPermission('managePos') || hasPermission('resetData')) && incoming().ownerId == request.auth.uid)
+          || (canCustomOperate() && isValidActiveUserRef(incoming().ownerId))
+        );
+      allow update: if isValidId(tableId)
+        && isValidTable(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'items', 'startedAt', 'updatedAt'])
         && (
           hasPermission('managePos')
           || (
@@ -508,88 +603,86 @@ service cloud.firestore {
             && incoming().items.size() == 0
             && !('startedAt' in incoming())
           )
-        )
-        && isValidId(tableId)
-        && isValidTable(incoming())
-        && incoming().ownerId == existing().ownerId
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'items', 'startedAt', 'updatedAt']);
-      allow delete: if isActiveUser()
-        && hasPermission('resetData')
-        && isValidId(tableId);
+          || canCustomOperate()
+        );
+      allow delete: if isValidId(tableId)
+        && ((isActiveUser() && hasPermission('resetData')) || canCustomOperate());
     }
 
     match /menu/{menuItemId} {
-      allow get: if isActiveUser()
-        && isValidId(menuItemId)
-        && (hasPermission('managePos') || hasPermission('manageCatalog') || hasPermission('resetData'));
-      allow list: if isActiveUser()
-        && (hasPermission('managePos') || hasPermission('manageCatalog') || hasPermission('resetData'));
-      allow create: if isActiveUser()
-        && (hasPermission('manageCatalog') || hasPermission('resetData'))
-        && isValidId(menuItemId)
+      allow get: if isValidId(menuItemId)
+        && (
+          (isActiveUser() && (hasPermission('managePos') || hasPermission('manageCatalog') || hasPermission('resetData')))
+          || canCustomOperate()
+        );
+      allow list: if (
+          isActiveUser()
+          && (hasPermission('managePos') || hasPermission('manageCatalog') || hasPermission('resetData'))
+        ) || canCustomOperate();
+      allow create: if isValidId(menuItemId)
         && isValidMenuItem(incoming())
-        && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-      allow update: if isActiveUser()
-        && hasPermission('manageCatalog')
-        && isValidId(menuItemId)
+        && incoming().updatedAt == request.time
+        && (
+          (isActiveUser() && (hasPermission('manageCatalog') || hasPermission('resetData')) && incoming().ownerId == request.auth.uid)
+          || (canCustomOperate() && isValidActiveUserRef(incoming().ownerId))
+        );
+      allow update: if isValidId(menuItemId)
         && isValidMenuItem(incoming())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
+        && (hasPermission('manageCatalog') || canCustomOperate())
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'price', 'status', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
         );
-      allow delete: if isActiveUser()
-        && (hasPermission('manageCatalog') || hasPermission('resetData'))
-        && isValidId(menuItemId);
+      allow delete: if isValidId(menuItemId)
+        && ((isActiveUser() && (hasPermission('manageCatalog') || hasPermission('resetData'))) || canCustomOperate());
     }
 
     match /invoices/{invoiceId} {
-      allow get: if isActiveUser()
-        && isValidId(invoiceId)
-        && (hasPermission('viewInvoices') || hasPermission('viewDashboard') || hasPermission('manageInvoices') || hasPermission('resetData'));
-      allow list: if isActiveUser()
-        && (hasPermission('viewInvoices') || hasPermission('viewDashboard') || hasPermission('manageInvoices') || hasPermission('resetData'));
-      allow create: if isActiveUser()
-        && (hasPermission('manageRooms') || hasPermission('managePos') || hasPermission('viewInvoices') || hasPermission('resetData'))
-        && isValidId(invoiceId)
+      allow get: if isValidId(invoiceId)
+        && (
+          (isActiveUser() && (hasPermission('viewInvoices') || hasPermission('viewDashboard') || hasPermission('manageInvoices') || hasPermission('resetData')))
+          || canCustomOperate()
+        );
+      allow list: if (
+          isActiveUser()
+          && (hasPermission('viewInvoices') || hasPermission('viewDashboard') || hasPermission('manageInvoices') || hasPermission('resetData'))
+        ) || canCustomOperate();
+      allow create: if isValidId(invoiceId)
         && isValidInvoice(incoming())
-        && incoming().ownerId == request.auth.uid
-        && incoming().createdAt == request.time;
-      allow update: if isActiveUser()
-        && hasPermission('manageInvoices')
-        && isValidId(invoiceId)
+        && incoming().createdAt == request.time
+        && (
+          (isActiveUser() && (hasPermission('manageRooms') || hasPermission('managePos') || hasPermission('viewInvoices') || hasPermission('resetData')) && incoming().ownerId == request.auth.uid)
+          || (canCustomOperate() && isValidActiveUserRef(incoming().ownerId))
+        );
+      allow update: if isValidId(invoiceId)
         && isValidInvoice(incoming())
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['customerOrTable', 'paymentMethod', 'roomNumber', 'updatedAt']);
-      allow delete: if isActiveUser()
-        && (hasPermission('manageInvoices') || hasPermission('resetData'))
-        && isValidId(invoiceId);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['customerOrTable', 'paymentMethod', 'roomNumber', 'updatedAt'])
+        && (hasPermission('manageInvoices') || canCustomOperate());
+      allow delete: if isValidId(invoiceId)
+        && ((isActiveUser() && (hasPermission('manageInvoices') || hasPermission('resetData'))) || canCustomOperate());
     }
 
     match /activities/{activityId} {
-      allow get: if isActiveUser()
-        && isValidId(activityId)
-        && (hasPermission('viewDashboard') || hasPermission('resetData'));
-      allow list: if isActiveUser()
-        && (hasPermission('viewDashboard') || hasPermission('resetData'));
-      allow create: if isActiveUser()
-        && (hasPermission('manageRooms') || hasPermission('managePos') || hasPermission('resetData'))
-        && isValidId(activityId)
+      allow get: if isValidId(activityId)
+        && ((isActiveUser() && (hasPermission('viewDashboard') || hasPermission('resetData'))) || canCustomOperate());
+      allow list: if (isActiveUser() && (hasPermission('viewDashboard') || hasPermission('resetData'))) || canCustomOperate();
+      allow create: if isValidId(activityId)
         && isValidActivity(incoming())
-        && incoming().ownerId == request.auth.uid
-        && incoming().createdAt == request.time;
+        && incoming().createdAt == request.time
+        && (
+          (isActiveUser() && (hasPermission('manageRooms') || hasPermission('managePos') || hasPermission('resetData')) && incoming().ownerId == request.auth.uid)
+          || (canCustomOperate() && isValidActiveUserRef(incoming().ownerId))
+        );
       allow update: if false;
-      allow delete: if isActiveUser()
-        && hasPermission('resetData')
-        && isValidId(activityId);
+      allow delete: if isValidId(activityId)
+        && ((isActiveUser() && hasPermission('resetData')) || canCustomOperate());
     }
   }
 }

@@ -7,9 +7,20 @@ import {
 } from 'firebase/auth';
 import { Building2, Eye, EyeOff, Loader2, Lock, Mail, User as UserIcon } from 'lucide-react';
 import { auth, googleProvider } from '../../firebase';
+import { CustomAuthSession } from '../../types';
+import {
+  isFirebaseAuthUserMissingOrInvalidError,
+  isOperationNotAllowedError,
+  registerCustomAuthUser,
+  signInCustomAuthUser,
+} from '../../utils/customAuth';
 import { getFirebaseAuthErrorMessageVN } from '../../utils/permissions';
 
-export const LoginView: React.FC = () => {
+interface LoginViewProps {
+  onCustomAuthSuccess: (session: CustomAuthSession) => void;
+}
+
+export const LoginView: React.FC<LoginViewProps> = ({ onCustomAuthSuccess }) => {
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
@@ -24,8 +35,8 @@ export const LoginView: React.FC = () => {
     setErrorMsg('');
 
     const trimmedEmail = email.trim();
-    if (!trimmedEmail) {
-      setErrorMsg('Vui lòng nhập địa chỉ email.');
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setErrorMsg('Vui lòng nhập địa chỉ email hợp lệ.');
       return;
     }
     if (!password || password.length < 6) {
@@ -40,14 +51,59 @@ export const LoginView: React.FC = () => {
     setSubmitting(true);
     try {
       if (mode === 'signin') {
-        await signInWithEmailAndPassword(auth, trimmedEmail, password);
+        try {
+          await signInWithEmailAndPassword(auth, trimmedEmail, password);
+        } catch (fbErr) {
+          if (
+            isOperationNotAllowedError(fbErr) ||
+            isFirebaseAuthUserMissingOrInvalidError(fbErr)
+          ) {
+            try {
+              const session = await signInCustomAuthUser({
+                email: trimmedEmail,
+                password,
+              });
+              onCustomAuthSuccess(session);
+              return;
+            } catch (customErr) {
+              setErrorMsg(
+                customErr instanceof Error
+                  ? customErr.message
+                  : 'Email hoặc mật khẩu không chính xác. Vui lòng kiểm tra lại.'
+              );
+              return;
+            }
+          }
+          const msg = getFirebaseAuthErrorMessageVN(fbErr);
+          if (msg) setErrorMsg(msg);
+        }
       } else {
-        const cred = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
-        await updateProfile(cred.user, { displayName: displayName.trim() });
+        try {
+          const cred = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
+          await updateProfile(cred.user, { displayName: displayName.trim() });
+        } catch (fbErr) {
+          if (isOperationNotAllowedError(fbErr)) {
+            try {
+              const session = await registerCustomAuthUser({
+                email: trimmedEmail,
+                password,
+                displayName: displayName.trim(),
+              });
+              onCustomAuthSuccess(session);
+              return;
+            } catch (customErr) {
+              setErrorMsg(
+                customErr instanceof Error
+                  ? customErr.message
+                  : 'Không thể tạo tài khoản mới. Vui lòng thử lại.'
+              );
+              return;
+            }
+          }
+          const msg = getFirebaseAuthErrorMessageVN(fbErr);
+          if (msg) setErrorMsg(msg);
+        }
       }
-    } catch (err) {
-      const msg = getFirebaseAuthErrorMessageVN(err);
-      if (msg) setErrorMsg(msg);
     } finally {
       setSubmitting(false);
     }
