@@ -50,7 +50,10 @@ service cloud.firestore {
       return isActiveUser()
         && (
           get(userDocPath()).data.role == 'admin'
-          || get(userDocPath()).data.permissions[perm] == true
+          || (
+            perm in get(userDocPath()).data.permissions
+            && get(userDocPath()).data.permissions[perm] == true
+          )
         );
     }
 
@@ -80,12 +83,13 @@ service cloud.firestore {
         ])
         && perms.keys().hasOnly([
           'viewDashboard', 'manageRooms', 'managePos',
-          'manageCatalog', 'viewInvoices', 'manageInvoices', 'resetData'
+          'manageCatalog', 'manageInventory', 'viewInvoices', 'manageInvoices', 'resetData'
         ])
         && perms.viewDashboard is bool
         && perms.manageRooms is bool
         && perms.managePos is bool
         && perms.manageCatalog is bool
+        && (!('manageInventory' in perms) || perms.manageInventory is bool)
         && perms.viewInvoices is bool
         && perms.manageInvoices is bool
         && perms.resetData is bool;
@@ -97,6 +101,7 @@ service cloud.firestore {
         && perms.manageRooms == true
         && perms.managePos == true
         && perms.manageCatalog == true
+        && (!('manageInventory' in perms) || perms.manageInventory == true)
         && perms.viewInvoices == true
         && perms.manageInvoices == true
         && perms.resetData == true;
@@ -108,6 +113,7 @@ service cloud.firestore {
         && perms.manageRooms == true
         && perms.managePos == true
         && perms.manageCatalog == false
+        && (!('manageInventory' in perms) || perms.manageInventory == false)
         && perms.viewInvoices == true
         && perms.manageInvoices == false
         && perms.resetData == false;
@@ -326,6 +332,87 @@ service cloud.firestore {
         && data.subtitle is string && data.subtitle.size() >= 1 && data.subtitle.size() <= 200
         && (!('amount' in data) || (data.amount is number && data.amount >= 0))
         && data.occurredAt is string && data.occurredAt.size() >= 10 && data.occurredAt.size() <= 40
+        && data.createdAt is timestamp;
+    }
+
+    function isValidIngredient(data) {
+      return data.keys().hasAll([
+          'ownerId', 'code', 'name', 'category', 'unit',
+          'currentStock', 'minStock', 'lastImportPrice', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'code', 'name', 'category', 'unit',
+          'currentStock', 'minStock', 'lastImportPrice', 'defaultSupplierId', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 32
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.category in [
+          'Thực phẩm tươi sống',
+          'Đồ khô / Gia vị',
+          'Đồ uống / Pha chế',
+          'Vật tư tiêu hao',
+          'Khác'
+        ]
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30
+        && data.currentStock is number && data.currentStock >= -1000000 && data.currentStock <= 10000000
+        && data.minStock is number && data.minStock >= 0 && data.minStock <= 10000000
+        && data.lastImportPrice is number && data.lastImportPrice >= 0 && data.lastImportPrice <= 100000000
+        && (!('defaultSupplierId' in data) || (data.defaultSupplierId is string && isValidId(data.defaultSupplierId)))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCommonIngredientIds(ids) {
+      return ids is list
+        && ids.size() <= 100
+        && (ids.size() == 0 || (ids[0] is string && isValidId(ids[0])));
+    }
+
+    function isValidSupplier(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'commonIngredientIds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'phone', 'note', 'commonIngredientIds', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 30))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 300))
+        && isValidCommonIngredientIds(data.commonIngredientIds)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryTransaction(data) {
+      return data.keys().hasAll([
+          'ownerId', 'code', 'type', 'ingredientId', 'ingredientCode', 'ingredientName',
+          'unit', 'quantity', 'stockBefore', 'stockAfter', 'occurredAt', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'code', 'type', 'ingredientId', 'ingredientCode', 'ingredientName',
+          'unit', 'quantity', 'unitPrice', 'totalAmount', 'stockBefore', 'stockAfter',
+          'supplierId', 'supplierName', 'reason', 'occurredAt', 'note',
+          'createdByUid', 'createdByName', 'createdByEmail', 'createdByRole', 'createdAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.code is string && data.code.size() >= 4 && data.code.size() <= 32
+        && data.type in ['import', 'export']
+        && data.ingredientId is string && isValidId(data.ingredientId)
+        && data.ingredientCode is string && data.ingredientCode.size() >= 1 && data.ingredientCode.size() <= 32
+        && data.ingredientName is string && data.ingredientName.size() >= 1 && data.ingredientName.size() <= 120
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30
+        && data.quantity is number && data.quantity > 0 && data.quantity <= 10000000
+        && (!('unitPrice' in data) || (data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 100000000))
+        && (!('totalAmount' in data) || (data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 10000000000))
+        && data.stockBefore is number && data.stockBefore >= -1000000 && data.stockBefore <= 10000000
+        && data.stockAfter is number && data.stockAfter >= -1000000 && data.stockAfter <= 10000000
+        && (!('supplierId' in data) || (data.supplierId is string && isValidId(data.supplierId)))
+        && (!('supplierName' in data) || (data.supplierName is string && data.supplierName.size() <= 120))
+        && (!('reason' in data) || (data.reason is string && data.reason.size() <= 120))
+        && data.occurredAt is string && data.occurredAt.size() >= 10 && data.occurredAt.size() <= 40
+        && (!('note' in data) || (data.note is string && data.note.size() <= 300))
+        && (!('createdByUid' in data) || (data.createdByUid is string && isValidId(data.createdByUid)))
+        && (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120))
+        && (!('createdByEmail' in data) || (data.createdByEmail is string && data.createdByEmail.size() <= 200))
+        && (!('createdByRole' in data) || (data.createdByRole in ['admin', 'staff']))
         && data.createdAt is timestamp;
     }
 
@@ -689,6 +776,83 @@ service cloud.firestore {
         );
       allow update: if false;
       allow delete: if isValidId(activityId)
+        && ((isActiveUser() && hasPermission('resetData')) || canCustomOperate());
+    }
+
+    match /ingredients/{ingredientId} {
+      allow get: if isValidId(ingredientId)
+        && ((isActiveUser() && (hasPermission('manageInventory') || hasPermission('resetData'))) || canCustomOperate());
+      allow list: if (isActiveUser() && (hasPermission('manageInventory') || hasPermission('resetData'))) || canCustomOperate();
+      allow create: if isValidId(ingredientId)
+        && isValidIngredient(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isActiveUser() && (hasPermission('manageInventory') || hasPermission('resetData')) && incoming().ownerId == request.auth.uid)
+          || (canCustomOperate() && isValidActiveUserRef(incoming().ownerId))
+        );
+      allow update: if isValidId(ingredientId)
+        && isValidIngredient(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && ((isActiveUser() && (hasPermission('manageInventory') || hasPermission('resetData'))) || canCustomOperate())
+        && (
+          (
+            (hasPermission('manageInventory') || canCustomOperate())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'code', 'name', 'category', 'unit',
+              'currentStock', 'minStock', 'lastImportPrice', 'defaultSupplierId', 'updatedAt'
+            ])
+          )
+          || (
+            (hasPermission('resetData') || canCustomOperate())
+            && incoming().currentStock == 0
+            && incoming().diff(existing()).affectedKeys().hasOnly(['currentStock', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(ingredientId)
+        && ((isActiveUser() && (hasPermission('manageInventory') || hasPermission('resetData'))) || canCustomOperate());
+    }
+
+    match /suppliers/{supplierId} {
+      allow get: if isValidId(supplierId)
+        && ((isActiveUser() && (hasPermission('manageInventory') || hasPermission('resetData'))) || canCustomOperate());
+      allow list: if (isActiveUser() && (hasPermission('manageInventory') || hasPermission('resetData'))) || canCustomOperate();
+      allow create: if isValidId(supplierId)
+        && isValidSupplier(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isActiveUser() && (hasPermission('manageInventory') || hasPermission('resetData')) && incoming().ownerId == request.auth.uid)
+          || (canCustomOperate() && isValidActiveUserRef(incoming().ownerId))
+        );
+      allow update: if isValidId(supplierId)
+        && isValidSupplier(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (hasPermission('manageInventory') || canCustomOperate())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'phone', 'note', 'commonIngredientIds', 'updatedAt'
+        ]);
+      allow delete: if isValidId(supplierId)
+        && ((isActiveUser() && (hasPermission('manageInventory') || hasPermission('resetData'))) || canCustomOperate());
+    }
+
+    match /inventoryTransactions/{transactionId} {
+      allow get: if isValidId(transactionId)
+        && ((isActiveUser() && (hasPermission('manageInventory') || hasPermission('resetData'))) || canCustomOperate());
+      allow list: if (isActiveUser() && (hasPermission('manageInventory') || hasPermission('resetData'))) || canCustomOperate();
+      allow create: if isValidId(transactionId)
+        && isValidInventoryTransaction(incoming())
+        && incoming().createdAt == request.time
+        && (
+          (isActiveUser() && (hasPermission('manageInventory') || hasPermission('resetData')) && incoming().ownerId == request.auth.uid)
+          || (canCustomOperate() && isValidActiveUserRef(incoming().ownerId))
+        );
+      allow update: if false;
+      allow delete: if isValidId(transactionId)
         && ((isActiveUser() && hasPermission('resetData')) || canCustomOperate());
     }
   }

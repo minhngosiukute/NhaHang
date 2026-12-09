@@ -1,4 +1,4 @@
-export type NavSection = 'dashboard' | 'rooms' | 'pos' | 'catalog' | 'invoices' | 'users';
+export type NavSection = 'dashboard' | 'rooms' | 'pos' | 'catalog' | 'inventory' | 'invoices' | 'users';
 
 export type UserRole = 'admin' | 'staff';
 
@@ -7,6 +7,7 @@ export interface UserPermissions {
   manageRooms: boolean;
   managePos: boolean;
   manageCatalog: boolean;
+  manageInventory: boolean;
   viewInvoices: boolean;
   manageInvoices: boolean;
   resetData: boolean;
@@ -152,12 +153,68 @@ export interface ActivityLog {
   createdAt: string;
 }
 
+export type IngredientCategory =
+  | 'Thực phẩm tươi sống'
+  | 'Đồ khô / Gia vị'
+  | 'Đồ uống / Pha chế'
+  | 'Vật tư tiêu hao'
+  | 'Khác';
+
+export interface Ingredient {
+  id: string;
+  code: string;
+  name: string;
+  category: IngredientCategory;
+  unit: string;
+  currentStock: number;
+  minStock: number;
+  lastImportPrice: number;
+  defaultSupplierId?: string;
+}
+
+export interface Supplier {
+  id: string;
+  name: string;
+  phone?: string;
+  note?: string;
+  commonIngredientIds: string[];
+}
+
+export type InventoryTransactionType = 'import' | 'export';
+
+export interface InventoryTransaction {
+  id: string;
+  code: string;
+  type: InventoryTransactionType;
+  ingredientId: string;
+  ingredientCode: string;
+  ingredientName: string;
+  unit: string;
+  quantity: number;
+  unitPrice?: number;
+  totalAmount?: number;
+  stockBefore: number;
+  stockAfter: number;
+  supplierId?: string;
+  supplierName?: string;
+  reason?: string;
+  occurredAt: string;
+  note?: string;
+  createdByUid?: string;
+  createdByName?: string;
+  createdByEmail?: string;
+  createdByRole?: UserRole;
+}
+
 export interface HospitalityState {
   rooms: Room[];
   tables: DiningTable[];
   menu: MenuItem[];
   invoices: Invoice[];
   activities: ActivityLog[];
+  ingredients: Ingredient[];
+  suppliers: Supplier[];
+  inventoryTransactions: InventoryTransaction[];
 }
 
 export interface ToastMessage {

@@ -75,3 +75,26 @@ export function generateInvoiceCode(existingCount: number): string {
   const seq = String(existingCount + 1).padStart(4, '0');
   return `HD${yy}${mm}${dd}-${seq}`;
 }
+
+export function generateIngredientCode(existingCount: number): string {
+  return `NL${String(existingCount + 1).padStart(3, '0')}`;
+}
+
+export function generateInventorySlipCode(
+  type: 'import' | 'export',
+  existingCount: number,
+  dateRef = new Date()
+): string {
+  const yy = String(dateRef.getFullYear()).slice(-2);
+  const mm = String(dateRef.getMonth() + 1).padStart(2, '0');
+  const dd = String(dateRef.getDate()).padStart(2, '0');
+  const seq = String(existingCount + 1).padStart(4, '0');
+  return `${type === 'import' ? 'PN' : 'PX'}${yy}${mm}${dd}-${seq}`;
+}
+
+export function formatQuantity(value: number): string {
+  const rounded = Math.round(value * 1000) / 1000;
+  return new Intl.NumberFormat('vi-VN', {
+    maximumFractionDigits: 3,
+  }).format(rounded);
+}

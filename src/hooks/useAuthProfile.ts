@@ -235,6 +235,7 @@ export function useAuthProfile() {
             manageRooms: Boolean(d.permissions?.manageRooms),
             managePos: Boolean(d.permissions?.managePos),
             manageCatalog: Boolean(d.permissions?.manageCatalog),
+            manageInventory: Boolean(d.permissions?.manageInventory),
             viewInvoices: Boolean(d.permissions?.viewInvoices),
             manageInvoices: Boolean(d.permissions?.manageInvoices),
             resetData: Boolean(d.permissions?.resetData),

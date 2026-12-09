@@ -9,6 +9,7 @@ import {
   Lock,
   LogOut,
   Menu,
+  Package,
   ReceiptText,
   RotateCcw,
   ShieldCheck,
@@ -18,6 +19,7 @@ import {
 import { LoginView } from './components/auth/LoginView';
 import { CatalogView } from './components/catalog/CatalogView';
 import { DashboardView } from './components/dashboard/DashboardView';
+import { InventoryView } from './components/inventory/InventoryView';
 import { InvoicesView } from './components/invoices/InvoicesView';
 import { PosView } from './components/pos/PosView';
 import { RoomsView } from './components/rooms/RoomsView';
@@ -64,6 +66,12 @@ const NAV_ITEMS: NavItemConfig[] = [
     isPermitted: (p) => hasUserPermission(p, 'manageCatalog'),
   },
   {
+    id: 'inventory',
+    label: 'Kho & Nguyên liệu',
+    Icon: Package,
+    isPermitted: (p) => hasUserPermission(p, 'manageInventory'),
+  },
+  {
     id: 'invoices',
     label: 'Lịch sử Hóa đơn',
     Icon: ReceiptText,
@@ -94,6 +102,10 @@ const SECTION_TITLES: Record<NavSection, { title: string; subtitle: string }> = 
   catalog: {
     title: 'Danh mục Phòng & Thực đơn',
     subtitle: 'Thiết lập danh sách phòng nghỉ, bảng giá và quản lý món ăn nhà hàng',
+  },
+  inventory: {
+    title: 'Kho & Nguyên liệu',
+    subtitle: 'Quản lý danh mục nguyên liệu, nguồn cung cấp và lập phiếu nhập xuất kho',
   },
   invoices: {
     title: 'Lịch sử Hóa đơn',
@@ -196,7 +208,7 @@ export default function App() {
       showToast(
         'success',
         'Đã xóa sạch dữ liệu giao dịch',
-        'Toàn bộ phòng và bàn đã chuyển về trạng thái Trống; danh mục và tài khoản được giữ nguyên.'
+        'Toàn bộ phòng/bàn đã về trạng thái Trống, tồn kho về 0 và xóa phiếu nhập/xuất; giữ nguyên danh mục và tài khoản.'
       );
     } finally {
       setClearing(false);
@@ -517,6 +529,25 @@ export default function App() {
                 />
               )}
 
+              {activeSection === 'inventory' && hasUserPermission(profile, 'manageInventory') && (
+                <InventoryView
+                  ingredients={store.state.ingredients}
+                  suppliers={store.state.suppliers}
+                  transactions={store.state.inventoryTransactions}
+                  currentUserProfile={profile}
+                  onAddIngredient={store.addIngredient}
+                  onUpdateIngredient={store.updateIngredient}
+                  onDeleteIngredient={store.deleteIngredient}
+                  onAddSupplier={store.addSupplier}
+                  onUpdateSupplier={store.updateSupplier}
+                  onDeleteSupplier={store.deleteSupplier}
+                  onCreateImport={store.createInventoryImport}
+                  onCreateExport={store.createInventoryExport}
+                  onSeedInventoryFromMenu={store.seedInventoryFromMenu}
+                  onShowToast={showToast}
+                />
+              )}
+
               {activeSection === 'invoices' &&
                 (hasUserPermission(profile, 'viewInvoices') ||
                   hasUserPermission(profile, 'manageInvoices')) && (
@@ -556,7 +587,7 @@ export default function App() {
             onClose={() => setClearConfirmOpen(false)}
             onConfirm={handleConfirmClearTransactions}
             title="Xóa sạch dữ liệu giao dịch"
-            message="Thao tác này sẽ xóa toàn bộ hóa đơn, lịch sử hoạt động, đặt phòng, khách đang ở và đơn gọi món tại bàn; đưa toàn bộ phòng và bàn về trạng thái Trống, đồng thời giữ nguyên danh sách Phòng, Bàn, Thực đơn và Tài khoản. Bạn có chắc chắn muốn tiếp tục?"
+            message="Thao tác này sẽ xóa toàn bộ hóa đơn, lịch sử hoạt động, đặt phòng, khách đang ở, đơn gọi món tại bàn và lịch sử phiếu nhập/xuất kho; đưa phòng/bàn về Trống và tồn kho nguyên liệu về 0, đồng thời giữ nguyên danh mục Phòng, Bàn, Thực đơn, Nguyên liệu, Nguồn cung cấp và Tài khoản. Bạn có chắc chắn muốn tiếp tục?"
             confirmLabel="Xóa sạch ngay"
             variant="danger"
           />

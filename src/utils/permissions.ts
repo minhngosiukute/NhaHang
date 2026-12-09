@@ -5,6 +5,7 @@ export const DEFAULT_ADMIN_PERMISSIONS: UserPermissions = {
   manageRooms: true,
   managePos: true,
   manageCatalog: true,
+  manageInventory: true,
   viewInvoices: true,
   manageInvoices: true,
   resetData: true,
@@ -15,6 +16,7 @@ export const DEFAULT_STAFF_PERMISSIONS: UserPermissions = {
   manageRooms: true,
   managePos: true,
   manageCatalog: false,
+  manageInventory: false,
   viewInvoices: true,
   manageInvoices: false,
   resetData: false,
@@ -44,6 +46,11 @@ export const PERMISSION_DEFINITIONS: {
     key: 'manageCatalog',
     label: 'Thêm/Sửa/Xóa Danh mục & Thực đơn',
     description: 'Quản lý danh sách phòng nghỉ, bảng giá và món ăn nhà hàng',
+  },
+  {
+    key: 'manageInventory',
+    label: 'Quản lý Kho & Nguyên liệu',
+    description: 'Quản lý nguyên liệu, nguồn cung cấp và lập phiếu nhập xuất kho',
   },
   {
     key: 'viewInvoices',
