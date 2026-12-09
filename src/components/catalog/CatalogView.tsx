@@ -234,40 +234,42 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   return (
     <div className="space-y-5">
       {/* Sub-tabs */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white border border-slate-200 rounded-xl p-4">
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start">
-          <button
-            type="button"
-            onClick={() => setActiveTab('rooms')}
-            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-              activeTab === 'rooms'
-                ? 'bg-white text-slate-900 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <BedDouble className="w-4 h-4" />
-            Danh sách Phòng ({rooms.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('menu')}
-            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-              activeTab === 'menu'
-                ? 'bg-white text-slate-900 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <UtensilsCrossed className="w-4 h-4" />
-            Danh sách Thực đơn ({menu.length})
-          </button>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4">
+        <div className="w-full sm:w-auto overflow-x-auto no-scrollbar">
+          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg min-w-full sm:min-w-0">
+            <button
+              type="button"
+              onClick={() => setActiveTab('rooms')}
+              className={`min-h-[40px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-3.5 sm:px-4 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'rooms'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <BedDouble className="w-4 h-4 shrink-0" />
+              Danh sách Phòng ({rooms.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('menu')}
+              className={`min-h-[40px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-3.5 sm:px-4 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'menu'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <UtensilsCrossed className="w-4 h-4 shrink-0" />
+              Danh sách Thực đơn ({menu.length})
+            </button>
+          </div>
         </div>
 
         <button
           type="button"
           onClick={activeTab === 'rooms' ? openAddRoom : openAddMenu}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0"
+          className="w-full sm:w-auto min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0"
         >
-          <Plus className="w-4 h-4" />
+          <Plus className="w-4 h-4 shrink-0" />
           {activeTab === 'rooms' ? 'Thêm phòng mới' : 'Thêm món mới'}
         </button>
       </div>
@@ -275,16 +277,69 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
       {/* TAB 1: ROOMS LIST */}
       {activeTab === 'rooms' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
+          {/* Mobile Cards (< md) */}
+          <div className="md:hidden divide-y divide-slate-100">
+            {rooms.length === 0 ? (
+              <div className="px-4 py-10 text-center text-sm text-slate-400">
+                Chưa có phòng nào trong danh mục.
+              </div>
+            ) : (
+              rooms.map((room) => (
+                <div key={room.id} className="p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-mono text-base font-bold text-slate-900 tabular-nums">
+                        Phòng {room.number}
+                      </div>
+                      <div className="text-xs text-slate-500 mt-0.5">
+                        Tầng {room.floor} · {room.type}
+                      </div>
+                    </div>
+                    <span className="text-xs font-medium text-slate-700 bg-slate-100 px-2.5 py-1 rounded-md whitespace-nowrap shrink-0">
+                      {ROOM_STATUS_LABELS[room.status]}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                    <span className="font-mono text-sm font-bold text-teal-700 tabular-nums whitespace-nowrap">
+                      {formatVND(room.pricePerNight)}
+                      <span className="text-xs font-sans font-normal text-slate-500"> / đêm</span>
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEditRoom(room)}
+                        className="min-h-[38px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        Sửa
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => requestDeleteRoom(room)}
+                        className="min-h-[38px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-red-600 bg-white border border-slate-200 rounded-lg hover:bg-red-50 hover:border-red-200 transition-colors whitespace-nowrap"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Xóa
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          {/* Desktop Table (md+) */}
+          <div className="hidden md:block overflow-x-auto">
+            <table className="w-full min-w-[640px] text-sm">
               <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
                 <tr>
-                  <th className="text-left font-semibold px-5 py-3.5">Số phòng</th>
-                  <th className="text-left font-semibold px-4 py-3.5">Tầng</th>
-                  <th className="text-left font-semibold px-4 py-3.5">Loại phòng</th>
-                  <th className="text-right font-semibold px-4 py-3.5">Giá theo đêm</th>
-                  <th className="text-left font-semibold px-4 py-3.5">Trạng thái hiện tại</th>
-                  <th className="text-right font-semibold px-5 py-3.5">Thao tác</th>
+                  <th className="text-left font-semibold px-5 py-3.5 whitespace-nowrap">Số phòng</th>
+                  <th className="text-left font-semibold px-4 py-3.5 whitespace-nowrap">Tầng</th>
+                  <th className="text-left font-semibold px-4 py-3.5 whitespace-nowrap">Loại phòng</th>
+                  <th className="text-right font-semibold px-4 py-3.5 whitespace-nowrap">Giá theo đêm</th>
+                  <th className="text-left font-semibold px-4 py-3.5 whitespace-nowrap">Trạng thái hiện tại</th>
+                  <th className="text-right font-semibold px-5 py-3.5 whitespace-nowrap">Thao tác</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -297,25 +352,27 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                 ) : (
                   rooms.map((room) => (
                     <tr key={room.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="px-5 py-3.5 font-mono font-semibold text-slate-900 tabular-nums">
+                      <td className="px-5 py-3.5 font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
                         Phòng {room.number}
                       </td>
-                      <td className="px-4 py-3.5 text-slate-700 tabular-nums">
+                      <td className="px-4 py-3.5 text-slate-700 tabular-nums whitespace-nowrap">
                         Tầng {room.floor}
                       </td>
-                      <td className="px-4 py-3.5 text-slate-800 font-medium">{room.type}</td>
-                      <td className="px-4 py-3.5 text-right font-mono font-semibold text-slate-900 tabular-nums">
+                      <td className="px-4 py-3.5 text-slate-800 font-medium whitespace-nowrap">
+                        {room.type}
+                      </td>
+                      <td className="px-4 py-3.5 text-right font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
                         {formatVND(room.pricePerNight)}
                       </td>
-                      <td className="px-4 py-3.5 text-slate-600">
+                      <td className="px-4 py-3.5 text-slate-600 whitespace-nowrap">
                         {ROOM_STATUS_LABELS[room.status]}
                       </td>
-                      <td className="px-5 py-3.5 text-right">
-                        <div className="inline-flex items-center gap-1.5">
+                      <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5 flex-nowrap">
                           <button
                             type="button"
                             onClick={() => openEditRoom(room)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                             Sửa
@@ -323,7 +380,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                           <button
                             type="button"
                             onClick={() => requestDeleteRoom(room)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-600 bg-white border border-slate-200 rounded-md hover:bg-red-50 hover:border-red-200 transition-colors"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-600 bg-white border border-slate-200 rounded-md hover:bg-red-50 hover:border-red-200 transition-colors whitespace-nowrap"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             Xóa
@@ -342,14 +399,14 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
       {/* TAB 2: MENU LIST */}
       {activeTab === 'menu' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-1.5 overflow-x-auto">
+          <div className="p-3.5 sm:p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
               {(['Tất cả', ...MENU_CATEGORIES] as const).map((cat) => (
                 <button
                   key={cat}
                   type="button"
                   onClick={() => setMenuCategoryFilter(cat)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                  className={`min-h-[40px] px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                     menuCategoryFilter === cat
                       ? 'bg-teal-700 text-white border-teal-700'
                       : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
@@ -359,27 +416,99 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                 </button>
               ))}
             </div>
-            <div className="relative w-full sm:w-64">
+            <div className="relative w-full sm:w-64 shrink-0">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={menuSearch}
                 onChange={(e) => setMenuSearch(e.target.value)}
                 placeholder="Tìm tên món..."
-                className="w-full pl-9 pr-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
+                className="w-full min-h-[40px] pl-9 pr-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
               />
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
+          {/* Mobile Cards (< md) */}
+          <div className="md:hidden divide-y divide-slate-100">
+            {filteredMenu.length === 0 ? (
+              <div className="px-4 py-10 text-center text-sm text-slate-400">
+                Không tìm thấy món ăn nào phù hợp.
+              </div>
+            ) : (
+              filteredMenu.map((item) => {
+                const isAvailable = item.status === 'available';
+                return (
+                  <div key={item.id} className="p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-sm text-slate-900">{item.name}</div>
+                        <div className="text-xs text-slate-500 mt-0.5">{item.category}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onToggleMenuStatus(item.id);
+                          onShowToast(
+                            'info',
+                            `Đã đổi trạng thái "${item.name}"`,
+                            isAvailable ? 'Chuyển sang Hết món' : 'Chuyển sang Còn món'
+                          );
+                        }}
+                        className={`px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+                          isAvailable
+                            ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                            : 'text-red-700 bg-red-50 border-red-200'
+                        }`}
+                      >
+                        {isAvailable ? 'Còn món' : 'Hết món'}
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                      <span className="font-mono text-sm font-bold text-teal-700 tabular-nums whitespace-nowrap">
+                        {formatVND(item.price)}
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEditMenu(item)}
+                          className="min-h-[38px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          Sửa
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setConfirmDelete({
+                              kind: 'menu',
+                              id: item.id,
+                              label: item.name,
+                            })
+                          }
+                          className="min-h-[38px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-red-600 bg-white border border-slate-200 rounded-lg hover:bg-red-50 hover:border-red-200 transition-colors whitespace-nowrap"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Xóa
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {/* Desktop Table (md+) */}
+          <div className="hidden md:block overflow-x-auto">
+            <table className="w-full min-w-[640px] text-sm">
               <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
                 <tr>
-                  <th className="text-left font-semibold px-5 py-3.5">Tên món</th>
-                  <th className="text-left font-semibold px-4 py-3.5">Danh mục</th>
-                  <th className="text-right font-semibold px-4 py-3.5">Đơn giá</th>
-                  <th className="text-left font-semibold px-4 py-3.5">Trạng thái</th>
-                  <th className="text-right font-semibold px-5 py-3.5">Thao tác</th>
+                  <th className="text-left font-semibold px-5 py-3.5 whitespace-nowrap">Tên món</th>
+                  <th className="text-left font-semibold px-4 py-3.5 whitespace-nowrap">Danh mục</th>
+                  <th className="text-right font-semibold px-4 py-3.5 whitespace-nowrap">Đơn giá</th>
+                  <th className="text-left font-semibold px-4 py-3.5 whitespace-nowrap">Trạng thái</th>
+                  <th className="text-right font-semibold px-5 py-3.5 whitespace-nowrap">Thao tác</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -395,11 +524,11 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                     return (
                       <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
                         <td className="px-5 py-3.5 font-medium text-slate-900">{item.name}</td>
-                        <td className="px-4 py-3.5 text-slate-600">{item.category}</td>
-                        <td className="px-4 py-3.5 text-right font-mono font-semibold text-slate-900 tabular-nums">
+                        <td className="px-4 py-3.5 text-slate-600 whitespace-nowrap">{item.category}</td>
+                        <td className="px-4 py-3.5 text-right font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
                           {formatVND(item.price)}
                         </td>
-                        <td className="px-4 py-3.5">
+                        <td className="px-4 py-3.5 whitespace-nowrap">
                           <button
                             type="button"
                             onClick={() => {
@@ -419,12 +548,12 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                             {isAvailable ? 'Còn món' : 'Hết món'}
                           </button>
                         </td>
-                        <td className="px-5 py-3.5 text-right">
-                          <div className="inline-flex items-center gap-1.5">
+                        <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5 flex-nowrap">
                             <button
                               type="button"
                               onClick={() => openEditMenu(item)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap"
                             >
                               <Edit3 className="w-3.5 h-3.5" />
                               Sửa
@@ -438,7 +567,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                                   label: item.name,
                                 })
                               }
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-600 bg-white border border-slate-200 rounded-md hover:bg-red-50 hover:border-red-200 transition-colors"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-600 bg-white border border-slate-200 rounded-md hover:bg-red-50 hover:border-red-200 transition-colors whitespace-nowrap"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                               Xóa
@@ -481,7 +610,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">Tầng</label>
               <select
@@ -528,17 +657,17 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
             />
           </div>
 
-          <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 sm:gap-3 pt-4 border-t border-slate-100">
             <button
               type="button"
               onClick={() => setRoomModalOpen(false)}
-              className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
             >
               Hủy bỏ
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors"
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap"
             >
               {editingRoom ? 'Lưu thay đổi' : 'Thêm phòng'}
             </button>
@@ -572,7 +701,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
                 Danh mục
@@ -618,17 +747,17 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
             />
           </div>
 
-          <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 sm:gap-3 pt-4 border-t border-slate-100">
             <button
               type="button"
               onClick={() => setMenuModalOpen(false)}
-              className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
             >
               Hủy bỏ
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors"
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap"
             >
               {editingMenuItem ? 'Lưu thay đổi' : 'Thêm món'}
             </button>

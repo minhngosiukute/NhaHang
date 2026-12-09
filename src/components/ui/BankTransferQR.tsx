@@ -112,13 +112,13 @@ export const BankTransferQR: React.FC<BankTransferQRProps> = ({ amount, transfer
   };
 
   return (
-    <div className="bg-slate-50 border border-teal-200 rounded-xl p-4 space-y-3">
-      <div className="flex items-center justify-between">
+    <div className="bg-slate-50 border border-teal-200 rounded-xl p-3.5 sm:p-4 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex items-center gap-2 text-xs font-semibold text-teal-800">
-          <QrCode className="w-4 h-4 text-teal-700" />
+          <QrCode className="w-4 h-4 text-teal-700 shrink-0" />
           <span>Quét mã QR để chuyển khoản (VietQR)</span>
         </div>
-        <span className="text-[11px] font-medium text-slate-500">{BANK_NAME}</span>
+        <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap">{BANK_NAME}</span>
       </div>
 
       <div className="flex flex-col sm:flex-row items-center gap-4">
@@ -168,7 +168,7 @@ export const BankTransferQR: React.FC<BankTransferQRProps> = ({ amount, transfer
 
           <div className="flex items-center justify-between gap-2 py-1 border-b border-slate-200/80">
             <span className="text-slate-500">Số tiền</span>
-            <span className="font-mono font-bold text-teal-700 tabular-nums text-sm">
+            <span className="font-mono font-bold text-teal-700 tabular-nums text-sm whitespace-nowrap">
               {formatVND(amount)}
             </span>
           </div>

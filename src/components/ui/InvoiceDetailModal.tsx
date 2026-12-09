@@ -146,27 +146,27 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({
         {invoice.details.restaurantItems && invoice.details.restaurantItems.length > 0 && (
           <div>
             <h4 className="text-xs font-semibold text-slate-500 mb-2">Chi tiết món ăn & đồ uống</h4>
-            <div className="border border-slate-200 rounded-lg overflow-hidden">
-              <table className="w-full text-sm">
+            <div className="border border-slate-200 rounded-lg overflow-x-auto">
+              <table className="w-full min-w-[460px] text-sm">
                 <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
                   <tr>
-                    <th className="text-left font-medium px-4 py-2.5">Tên món</th>
-                    <th className="text-right font-medium px-3 py-2.5">SL</th>
-                    <th className="text-right font-medium px-3 py-2.5">Đơn giá</th>
-                    <th className="text-right font-medium px-4 py-2.5">Thành tiền</th>
+                    <th className="text-left font-medium px-4 py-2.5 whitespace-nowrap">Tên món</th>
+                    <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">SL</th>
+                    <th className="text-right font-medium px-3 py-2.5 whitespace-nowrap">Đơn giá</th>
+                    <th className="text-right font-medium px-4 py-2.5 whitespace-nowrap">Thành tiền</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {invoice.details.restaurantItems.map((item) => (
                     <tr key={item.menuItemId}>
                       <td className="px-4 py-2.5 text-slate-800">{item.name}</td>
-                      <td className="px-3 py-2.5 text-right tabular-nums text-slate-600">
+                      <td className="px-3 py-2.5 text-right tabular-nums text-slate-600 whitespace-nowrap">
                         {item.quantity}
                       </td>
-                      <td className="px-3 py-2.5 text-right tabular-nums text-slate-600">
+                      <td className="px-3 py-2.5 text-right tabular-nums text-slate-600 whitespace-nowrap">
                         {formatVND(item.price)}
                       </td>
-                      <td className="px-4 py-2.5 text-right tabular-nums font-medium text-slate-900">
+                      <td className="px-4 py-2.5 text-right tabular-nums font-medium text-slate-900 whitespace-nowrap">
                         {formatVND(item.price * item.quantity)}
                       </td>
                     </tr>
@@ -215,34 +215,34 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({
         )}
 
         {/* Tổng thanh toán */}
-        <div className="flex items-center justify-between pt-4 border-t border-slate-200">
+        <div className="flex items-center justify-between gap-3 pt-4 border-t border-slate-200">
           <span className="text-sm font-medium text-slate-600">Tổng cộng đã thanh toán</span>
-          <span className="text-xl font-bold text-teal-700 font-mono tabular-nums">
+          <span className="text-lg sm:text-xl font-bold text-teal-700 font-mono tabular-nums whitespace-nowrap">
             {formatVND(invoice.totalAmount)}
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
+        <div className="flex flex-col-reverse sm:flex-row sm:flex-wrap sm:items-center sm:justify-end gap-2.5 sm:gap-3 pt-2">
           <button
             type="button"
             onClick={handleDownload}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+            className="w-full sm:w-auto min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
           >
-            <Download className="w-4 h-4" />
+            <Download className="w-4 h-4 shrink-0" />
             Tải file hóa đơn
           </button>
           <button
             type="button"
             onClick={handlePrint}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 transition-colors whitespace-nowrap"
+            className="w-full sm:w-auto min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 transition-colors whitespace-nowrap"
           >
-            <Printer className="w-4 h-4" />
+            <Printer className="w-4 h-4 shrink-0" />
             In hóa đơn
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-sm font-medium text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap"
+            className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-medium text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap"
           >
             Đóng
           </button>

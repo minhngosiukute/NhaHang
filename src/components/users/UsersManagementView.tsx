@@ -408,8 +408,8 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Header Stats & Add Button */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-6 text-sm">
+      <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-4 sm:gap-6 text-sm">
           <div>
             <div className="text-xs text-slate-500">Tổng tài khoản</div>
             <div className="text-xl font-bold text-slate-900 font-mono tabular-nums">
@@ -440,9 +440,9 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
         <button
           type="button"
           onClick={openAddModal}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0"
+          className="w-full lg:w-auto min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0"
         >
-          <UserPlus className="w-4 h-4" />
+          <UserPlus className="w-4 h-4 shrink-0" />
           Thêm / Mời tài khoản nhân viên
         </button>
       </div>
@@ -503,13 +503,13 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
                   </div>
 
                   {/* Controls: Role, Active Status, Permissions Drawer, Delete */}
-                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 shrink-0">
                     <select
                       value={u.role}
                       disabled={isSelf}
                       onChange={(e) => handleRoleChange(u, e.target.value as UserRole)}
                       aria-label={`Vai trò của ${u.displayName}`}
-                      className="px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg bg-white text-slate-800 disabled:bg-slate-50 disabled:text-slate-500 focus:outline-none focus:border-teal-700"
+                      className="min-h-[40px] px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg bg-white text-slate-800 disabled:bg-slate-50 disabled:text-slate-500 focus:outline-none focus:border-teal-700"
                     >
                       <option value="admin">Quản lý</option>
                       <option value="staff">Nhân viên</option>
@@ -519,7 +519,7 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
                       type="button"
                       disabled={isSelf}
                       onClick={() => handleToggleActive(u)}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap disabled:opacity-50 ${
+                      className={`min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap disabled:opacity-50 ${
                         u.isActive
                           ? 'text-emerald-700 bg-emerald-50 border-emerald-200 hover:bg-emerald-100'
                           : 'text-red-700 bg-red-50 border-red-200 hover:bg-red-100'
@@ -527,12 +527,12 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
                     >
                       {u.isActive ? (
                         <>
-                          <Unlock className="w-3.5 h-3.5" />
+                          <Unlock className="w-3.5 h-3.5 shrink-0" />
                           Đang hoạt động
                         </>
                       ) : (
                         <>
-                          <Lock className="w-3.5 h-3.5" />
+                          <Lock className="w-3.5 h-3.5 shrink-0" />
                           Đã khóa
                         </>
                       )}
@@ -541,14 +541,14 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setExpandedUserId(isExpanded ? null : u.uid)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors whitespace-nowrap tabular-nums"
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors whitespace-nowrap tabular-nums"
                     >
-                      <ShieldCheck className="w-3.5 h-3.5 text-teal-700" />
+                      <ShieldCheck className="w-3.5 h-3.5 text-teal-700 shrink-0" />
                       Phân quyền ({enabledCount}/{PERMISSION_DEFINITIONS.length})
                       {isExpanded ? (
-                        <ChevronUp className="w-3.5 h-3.5" />
+                        <ChevronUp className="w-3.5 h-3.5 shrink-0" />
                       ) : (
-                        <ChevronDown className="w-3.5 h-3.5" />
+                        <ChevronDown className="w-3.5 h-3.5 shrink-0" />
                       )}
                     </button>
 
@@ -563,7 +563,8 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
                           })
                         }
                         title="Xóa tài khoản"
-                        className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 border border-transparent hover:border-red-200 rounded-lg transition-colors"
+                        aria-label={`Xóa tài khoản ${u.displayName}`}
+                        className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-400 hover:text-red-600 hover:bg-red-50 border border-transparent hover:border-red-200 rounded-lg transition-colors"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -574,7 +575,7 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
                 {/* Granular Permission Checkboxes */}
                 {isExpanded && (
                   <div className="px-4 sm:px-5 pb-5 pt-4 bg-slate-50 border-t border-slate-200 space-y-3">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-slate-700">
                         Quyền chi tiết cho {u.displayName}
                       </span>
@@ -633,9 +634,9 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
       {/* Pending Invites */}
       {invitesList.length > 0 && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+          <div className="px-4 sm:px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-              <Mail className="w-4 h-4 text-teal-700" />
+              <Mail className="w-4 h-4 text-teal-700 shrink-0" />
               <span>Lời mời đang chờ kích hoạt ({invitesList.length})</span>
             </div>
             <span className="text-[11px] text-slate-500">
@@ -646,7 +647,7 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
             {invitesList.map((inv) => (
               <div
                 key={inv.id}
-                className="px-5 py-3.5 flex items-center justify-between gap-4 text-sm"
+                className="px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm"
               >
                 <div className="min-w-0">
                   <div className="font-medium text-slate-900 truncate">
@@ -665,7 +666,7 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
                       label: inv.email,
                     })
                   }
-                  className="px-3 py-1.5 text-xs font-medium text-red-600 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 transition-colors shrink-0"
+                  className="w-full sm:w-auto min-h-[38px] px-3.5 py-1.5 text-xs font-medium text-red-600 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 transition-colors whitespace-nowrap shrink-0"
                 >
                   Thu hồi
                 </button>
@@ -684,14 +685,14 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
         maxWidthClass="max-w-xl"
       >
         <form onSubmit={handleCreateOrInvite} className="space-y-4">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+          <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg">
             <button
               type="button"
               onClick={() => {
                 setCreateMode('invite');
                 setFormError('');
               }}
-              className={`flex-1 py-2 text-xs font-semibold rounded-md transition-colors ${
+              className={`min-h-[40px] px-2 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap truncate ${
                 createMode === 'invite'
                   ? 'bg-white text-slate-900 shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
@@ -705,7 +706,7 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
                 setCreateMode('direct');
                 setFormError('');
               }}
-              className={`flex-1 py-2 text-xs font-semibold rounded-md transition-colors ${
+              className={`min-h-[40px] px-2 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap truncate ${
                 createMode === 'direct'
                   ? 'bg-white text-slate-900 shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
@@ -825,18 +826,18 @@ export const UsersManagementView: React.FC<UsersManagementViewProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 sm:gap-3 pt-4 border-t border-slate-100">
             <button
               type="button"
               onClick={() => setAddModalOpen(false)}
-              className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
             >
               Hủy bỏ
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="px-4 py-2 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-60 transition-colors"
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-60 transition-colors whitespace-nowrap"
             >
               {submitting
                 ? 'Đang xử lý...'

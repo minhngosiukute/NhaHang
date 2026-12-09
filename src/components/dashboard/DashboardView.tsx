@@ -169,7 +169,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
   return (
     <div className="space-y-6">
       {/* Date Filter Bar */}
-      <div className="bg-white border border-slate-200 rounded-xl px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:px-4 sm:py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-9 h-9 rounded-lg bg-teal-50 border border-teal-100 text-teal-700 flex items-center justify-center shrink-0">
             <Calendar className="w-4.5 h-4.5" />
@@ -184,13 +184,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
           </div>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap shrink-0">
+        <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
           <button
             type="button"
             onClick={() => shiftDate(-1)}
             aria-label="Ngày trước"
             title="Ngày trước"
-            className="p-2 text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors shrink-0"
           >
             <ChevronLeft className="w-4 h-4" />
           </button>
@@ -202,7 +202,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
               if (e.target.value) setSelectedDateKey(e.target.value);
             }}
             aria-label="Chọn ngày tra cứu"
-            className="px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 font-mono tabular-nums"
+            className="flex-1 sm:flex-none min-w-0 min-h-[40px] px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 font-mono tabular-nums"
           />
 
           <button
@@ -210,7 +210,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
             onClick={() => shiftDate(1)}
             aria-label="Ngày sau"
             title="Ngày sau"
-            className="p-2 text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors shrink-0"
           >
             <ChevronRight className="w-4 h-4" />
           </button>
@@ -219,7 +219,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
             type="button"
             disabled={isToday}
             onClick={() => setSelectedDateKey(todayKey)}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+            className={`min-h-[40px] px-3.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
               isToday
                 ? 'bg-teal-50 text-teal-700 border-teal-200 cursor-default'
                 : 'bg-teal-700 text-white border-teal-700 hover:bg-teal-800'
@@ -231,7 +231,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
       </div>
 
       {/* 4 KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between">
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-medium text-slate-500">
@@ -242,12 +242,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
             </div>
           </div>
           <div className="mt-3">
-            <div className="text-2xl font-bold text-slate-900 font-mono tabular-nums tracking-tight">
+            <div className="text-xl sm:text-2xl font-bold text-slate-900 font-mono tabular-nums tracking-tight whitespace-nowrap">
               {formatVND(stats.dayRevenue)}
             </div>
             <p className="text-xs text-slate-500 mt-1.5 tabular-nums">
-              Phòng: {formatShortVND(stats.dayHotelRevenue)} · Nhà hàng:{' '}
-              {formatShortVND(stats.dayRestaurantRevenue)} · {stats.invoiceCount} hóa đơn
+              Phòng: <span className="whitespace-nowrap">{formatShortVND(stats.dayHotelRevenue)}</span> · Nhà hàng:{' '}
+              <span className="whitespace-nowrap">{formatShortVND(stats.dayRestaurantRevenue)}</span> · {stats.invoiceCount} hóa đơn
             </p>
           </div>
         </div>
@@ -301,7 +301,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
               <span className="text-sm text-slate-500">bàn</span>
             </div>
             <p className="text-xs text-slate-500 mt-1.5 tabular-nums">
-              Đang tạm tính: {formatVND(stats.servingSubtotal)}
+              Đang tạm tính:{' '}
+              <span className="whitespace-nowrap font-medium text-slate-700">
+                {formatVND(stats.servingSubtotal)}
+              </span>
             </p>
           </div>
         </button>
@@ -340,10 +343,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
       </div>
 
       {/* Main Content Split: 7-Day Chart + Daily Activities */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 sm:gap-6">
         {/* 7-day Bar Chart */}
-        <div className="xl:col-span-8 bg-white border border-slate-200 rounded-xl p-6 flex flex-col">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-100">
+        <div className="xl:col-span-8 bg-white border border-slate-200 rounded-xl p-4 sm:p-6 flex flex-col">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 pb-4 sm:pb-5 border-b border-slate-100">
             <div>
               <h3 className="text-base font-semibold text-slate-900">
                 {isToday
@@ -354,20 +357,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
                 Thống kê hóa đơn đã thanh toán · Bấm vào cột ngày để xem chi tiết ngày đó
               </p>
             </div>
-            <div className="flex items-center gap-5 text-xs font-medium text-slate-600 shrink-0">
-              <div className="flex items-center gap-2">
-                <span className="w-3 h-3 rounded-sm bg-teal-700 inline-block" />
+            <div className="flex flex-wrap items-center gap-4 sm:gap-5 text-xs font-medium text-slate-600 shrink-0">
+              <div className="flex items-center gap-2 whitespace-nowrap">
+                <span className="w-3 h-3 rounded-sm bg-teal-700 inline-block shrink-0" />
                 <span>Khách sạn (Phòng)</span>
               </div>
-              <div className="flex items-center gap-2">
-                <span className="w-3 h-3 rounded-sm bg-amber-500 inline-block" />
+              <div className="flex items-center gap-2 whitespace-nowrap">
+                <span className="w-3 h-3 rounded-sm bg-amber-500 inline-block shrink-0" />
                 <span>Nhà hàng (Ăn uống)</span>
               </div>
             </div>
           </div>
 
-          <div className="mt-6 flex-1 flex flex-col justify-end">
-            <div className="relative h-64 flex items-end gap-3 sm:gap-5 pt-6 pb-2 pl-12 pr-2">
+          <div className="mt-5 sm:mt-6 flex-1 flex flex-col justify-end">
+            <div className="relative h-60 sm:h-64 flex items-end gap-1.5 sm:gap-5 pt-6 pb-2 pl-10 sm:pl-12 pr-1 sm:pr-2">
               {/* Horizontal grid lines */}
               {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
                 const val = maxChartValue * ratio;
@@ -377,7 +380,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
                     className="absolute left-0 right-0 flex items-center pointer-events-none"
                     style={{ bottom: `calc(${ratio * 100}% * 0.88 + 24px)` }}
                   >
-                    <span className="w-11 text-right pr-2 text-[11px] font-mono text-slate-400 tabular-nums">
+                    <span className="w-9 sm:w-11 text-right pr-1.5 sm:pr-2 text-[10px] sm:text-[11px] font-mono text-slate-400 tabular-nums whitespace-nowrap">
                       {ratio === 0 ? '0' : formatShortVND(val)}
                     </span>
                     <div className="flex-1 border-t border-dashed border-slate-200" />
@@ -391,6 +394,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
                 const restPct = Math.round((day.restaurant / maxChartValue) * 100);
                 const isHovered = hoveredDayIndex === idx;
                 const isSelectedBar = day.dateKey === selectedDateKey;
+                const tooltipPosClass =
+                  idx <= 1
+                    ? 'left-0'
+                    : idx >= 5
+                      ? 'right-0'
+                      : 'left-1/2 -translate-x-1/2';
 
                 return (
                   <div
@@ -402,25 +411,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
                   >
                     {/* Tooltip */}
                     {isHovered && (
-                      <div className="absolute -top-2 left-1/2 -translate-x-1/2 -translate-y-full z-20 w-48 bg-slate-900 text-white rounded-lg p-3 shadow-lg text-xs pointer-events-none">
+                      <div
+                        className={`absolute -top-2 ${tooltipPosClass} -translate-y-full z-20 w-44 sm:w-48 bg-slate-900 text-white rounded-lg p-3 shadow-lg text-xs pointer-events-none`}
+                      >
                         <div className="font-semibold text-slate-100 mb-1.5 pb-1 border-b border-slate-700">
                           {day.label} ({day.fullDate})
                         </div>
-                        <div className="flex items-center justify-between py-0.5">
+                        <div className="flex items-center justify-between gap-2 py-0.5">
                           <span className="text-slate-300">Khách sạn:</span>
-                          <span className="font-mono tabular-nums font-medium">
+                          <span className="font-mono tabular-nums font-medium whitespace-nowrap">
                             {formatVND(day.hotel)}
                           </span>
                         </div>
-                        <div className="flex items-center justify-between py-0.5">
+                        <div className="flex items-center justify-between gap-2 py-0.5">
                           <span className="text-slate-300">Nhà hàng:</span>
-                          <span className="font-mono tabular-nums font-medium">
+                          <span className="font-mono tabular-nums font-medium whitespace-nowrap">
                             {formatVND(day.restaurant)}
                           </span>
                         </div>
-                        <div className="flex items-center justify-between pt-1 mt-1 border-t border-slate-700 font-semibold">
+                        <div className="flex items-center justify-between gap-2 pt-1 mt-1 border-t border-slate-700 font-semibold">
                           <span>Tổng:</span>
-                          <span className="font-mono tabular-nums text-teal-300">
+                          <span className="font-mono tabular-nums text-teal-300 whitespace-nowrap">
                             {formatVND(day.hotel + day.restaurant)}
                           </span>
                         </div>
@@ -429,21 +440,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
 
                     {/* Pair of bars */}
                     <div
-                      className={`w-full h-[88%] flex items-end justify-center gap-1 sm:gap-1.5 px-1 rounded-t-lg transition-colors ${
+                      className={`w-full h-[88%] flex items-end justify-center gap-0.5 sm:gap-1.5 px-0.5 sm:px-1 rounded-t-lg transition-colors ${
                         isSelectedBar
                           ? 'bg-teal-50/70'
                           : 'group-hover:bg-slate-50/80'
                       }`}
                     >
                       <div
-                        className="w-3 sm:w-4 md:w-5 bg-teal-700 rounded-t transition-all duration-300"
+                        className="w-2.5 sm:w-4 md:w-5 bg-teal-700 rounded-t transition-all duration-300"
                         style={{
                           height: day.hotel > 0 ? `${Math.max(hotelPct, 3)}%` : '2px',
                           opacity: day.hotel > 0 ? 1 : 0.25,
                         }}
                       />
                       <div
-                        className="w-3 sm:w-4 md:w-5 bg-amber-500 rounded-t transition-all duration-300"
+                        className="w-2.5 sm:w-4 md:w-5 bg-amber-500 rounded-t transition-all duration-300"
                         style={{
                           height: day.restaurant > 0 ? `${Math.max(restPct, 3)}%` : '2px',
                           opacity: day.restaurant > 0 ? 1 : 0.25,
@@ -454,7 +465,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
                     {/* X-axis label */}
                     <div className="h-6 flex flex-col items-center justify-center mt-1">
                       <span
-                        className={`text-[11px] font-medium whitespace-nowrap ${
+                        className={`text-[10px] sm:text-[11px] font-medium whitespace-nowrap ${
                           isSelectedBar ? 'text-teal-700 font-semibold' : 'text-slate-500'
                         }`}
                       >
@@ -469,7 +480,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
         </div>
 
         {/* 5 Recent Transactions / Activities for Selected Date */}
-        <div className="xl:col-span-4 bg-white border border-slate-200 rounded-xl p-6 flex flex-col">
+        <div className="xl:col-span-4 bg-white border border-slate-200 rounded-xl p-4 sm:p-6 flex flex-col">
           <div className="flex items-center justify-between pb-4 border-b border-slate-100">
             <div>
               <h3 className="text-base font-semibold text-slate-900">
@@ -505,7 +516,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
                   </div>
                   <div className="text-right shrink-0">
                     {typeof act.amount === 'number' && (
-                      <div className="text-sm font-semibold text-slate-900 font-mono tabular-nums">
+                      <div className="text-sm font-semibold text-slate-900 font-mono tabular-nums whitespace-nowrap">
                         {formatVND(act.amount)}
                       </div>
                     )}

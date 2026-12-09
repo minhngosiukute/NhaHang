@@ -286,7 +286,7 @@ export default function App() {
     hasUserPermission(profile, 'managePos') || hasUserPermission(profile, 'viewDashboard');
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex">
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex overflow-x-hidden">
       {/* Mobile Sidebar Overlay */}
       {mobileMenuOpen && (
         <div
@@ -320,7 +320,7 @@ export default function App() {
             type="button"
             onClick={() => setMobileMenuOpen(false)}
             aria-label="Đóng menu"
-            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-md lg:hidden"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-400 hover:text-slate-700 rounded-lg lg:hidden"
           >
             <X className="w-5 h-5" />
           </button>
@@ -421,30 +421,45 @@ export default function App() {
       {/* Main Content Area */}
       <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
         {/* Top Bar */}
-        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 px-4 sm:px-6 lg:px-8 py-4 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 px-3 py-3 sm:px-6 lg:px-8 sm:py-4 flex items-center justify-between gap-3 sm:gap-4">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Mở menu điều hướng"
-              className="p-2 -ml-2 text-slate-600 hover:bg-slate-100 rounded-lg lg:hidden"
+              className="min-w-[40px] min-h-[40px] -ml-1 flex items-center justify-center text-slate-600 hover:bg-slate-100 rounded-lg lg:hidden shrink-0"
             >
               <Menu className="w-5 h-5" />
             </button>
             <div className="min-w-0">
-              <h1 className="text-lg sm:text-xl font-bold text-slate-900 truncate">
+              <h1 className="text-base sm:text-xl font-bold text-slate-900 truncate">
                 {headerInfo.title}
               </h1>
               <p className="text-xs text-slate-500 truncate hidden sm:block mt-0.5">
                 {headerInfo.subtitle}
               </p>
+              {(canViewRoomsCount || canViewTablesCount) && (
+                <div className="text-[11px] text-slate-500 tabular-nums truncate md:hidden mt-0.5">
+                  {canViewRoomsCount && (
+                    <span>
+                      {store.state.rooms.filter((r) => r.status === 'occupied').length} phòng đang ở
+                    </span>
+                  )}
+                  {canViewRoomsCount && canViewTablesCount && ' · '}
+                  {canViewTablesCount && (
+                    <span>
+                      {store.state.tables.filter((t) => t.status === 'serving').length} bàn phục vụ
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
-{/* Hiển thị ngày tháng và số phòng/bàn góc phải */}
+          {/* Hiển thị ngày tháng và số phòng/bàn góc phải */}
           <div className="text-right shrink-0 hidden md:block">
             <div className="text-xs font-medium text-slate-700 capitalize">{todayFormatted}</div>
             {(canViewRoomsCount || canViewTablesCount) && (
-              <div className="text-[11px] text-slate-400 tabular-nums mt-0.5">
+              <div className="text-[11px] text-slate-400 tabular-nums mt-0.5 whitespace-nowrap">
                 {canViewRoomsCount && (
                   <span>
                     {store.state.rooms.filter((r) => r.status === 'occupied').length} phòng đang ở
@@ -462,7 +477,7 @@ export default function App() {
         </header>
 
         {/* Active Module Viewport */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-3 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
           {permittedNavItems.length === 0 ? (
             <div className="bg-white border border-slate-200 rounded-xl p-12 text-center space-y-2">
               <ShieldCheck className="w-9 h-9 text-slate-300 mx-auto" />

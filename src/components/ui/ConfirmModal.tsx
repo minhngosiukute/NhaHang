@@ -41,11 +41,11 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
         </div>
         <p className="text-sm text-slate-600 leading-relaxed pt-1">{message}</p>
       </div>
-      <div className="flex items-center justify-end gap-3 mt-6 pt-4 border-t border-slate-100">
+      <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 sm:gap-3 mt-5 sm:mt-6 pt-4 border-t border-slate-100">
         <button
           type="button"
           onClick={onClose}
-          className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+          className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
         >
           {cancelLabel}
         </button>
@@ -55,7 +55,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
             onConfirm();
             onClose();
           }}
-          className={`px-4 py-2 text-sm font-medium text-white rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+          className={`w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-medium text-white rounded-lg transition-colors whitespace-nowrap shrink-0 ${
             variant === 'danger'
               ? 'bg-red-600 hover:bg-red-700'
               : 'bg-teal-700 hover:bg-teal-800'

@@ -66,6 +66,7 @@ export const PosView: React.FC<PosViewProps> = ({
   const [selectedTableId, setSelectedTableId] = useState<string>(tables[0]?.id || '');
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'Tất cả' | MenuCategory>('Tất cả');
+  const [mobileSection, setMobileSection] = useState<'tables' | 'menu' | 'cart'>('tables');
 
   // Modals
   const [payModalOpen, setPayModalOpen] = useState(false);
@@ -133,11 +134,95 @@ export const PosView: React.FC<PosViewProps> = ({
     );
   };
 
+  const selectedTableItemCount = useMemo(() => {
+    if (!selectedTable) return 0;
+    return selectedTable.items.reduce((sum, i) => sum + i.quantity, 0);
+  }, [selectedTable]);
+
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    <div className="space-y-4 lg:space-y-0 lg:grid lg:grid-cols-12 lg:gap-6 items-start">
+      {/* Mobile POS Section Switcher + Active Table Strip (< lg only) */}
+      <div className="lg:hidden space-y-2.5">
+        <div className="grid grid-cols-3 gap-1 p-1 bg-white border border-slate-200 rounded-xl">
+          <button
+            type="button"
+            onClick={() => setMobileSection('tables')}
+            className={`min-h-[42px] px-2 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap truncate ${
+              mobileSection === 'tables'
+                ? 'bg-teal-700 text-white'
+                : 'text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            Sơ đồ bàn ({tables.filter((t) => t.status === 'serving').length}/{tables.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileSection('menu')}
+            className={`min-h-[42px] px-2 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap truncate ${
+              mobileSection === 'menu'
+                ? 'bg-teal-700 text-white'
+                : 'text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            Thực đơn
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileSection('cart')}
+            className={`min-h-[42px] px-2 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap truncate ${
+              mobileSection === 'cart'
+                ? 'bg-teal-700 text-white'
+                : 'text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            Phiếu món ({selectedTableItemCount})
+          </button>
+        </div>
+
+        {selectedTable && (
+          <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-slate-900 truncate">
+                Đang chọn: {selectedTable.name} ·{' '}
+                <span className={selectedTable.status === 'serving' ? 'text-orange-700' : 'text-emerald-700'}>
+                  {selectedTable.status === 'serving' ? 'Đang phục vụ' : 'Trống'}
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-500 font-mono tabular-nums whitespace-nowrap mt-0.5">
+                Tạm tính: {formatVND(selectedTableTotal)} ({selectedTableItemCount} phần)
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {mobileSection !== 'menu' && (
+                <button
+                  type="button"
+                  onClick={() => setMobileSection('menu')}
+                  className="min-h-[36px] px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg whitespace-nowrap"
+                >
+                  + Gọi món
+                </button>
+              )}
+              {mobileSection !== 'cart' && selectedTableItemCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setMobileSection('cart')}
+                  className="min-h-[36px] px-2.5 py-1.5 text-xs font-semibold text-white bg-teal-700 rounded-lg whitespace-nowrap"
+                >
+                  Phiếu ({selectedTableItemCount})
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* LEFT COLUMN: 12 Tables across 2 Zones */}
-      <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-6">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
+      <div
+        className={`${
+          mobileSection === 'tables' ? 'block' : 'hidden'
+        } lg:block lg:col-span-5 bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-5 sm:space-y-6`}
+      >
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3.5 gap-2">
           <div>
             <h3 className="text-base font-semibold text-slate-900">Sơ đồ bàn nhà hàng</h3>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -223,9 +308,17 @@ export const PosView: React.FC<PosViewProps> = ({
       </div>
 
       {/* RIGHT COLUMN: Menu + Active Order Cart */}
-      <div className="lg:col-span-7 space-y-5">
+      <div
+        className={`${
+          mobileSection === 'tables' ? 'hidden lg:block' : 'block'
+        } lg:col-span-7 space-y-5`}
+      >
         {/* Menu Picker */}
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div
+          className={`${
+            mobileSection === 'menu' ? 'block' : 'hidden'
+          } lg:block bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4`}
+        >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="text-base font-semibold text-slate-900">
@@ -243,19 +336,19 @@ export const PosView: React.FC<PosViewProps> = ({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Tìm món ăn, đồ uống..."
-                className="w-full pl-9 pr-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
+                className="w-full min-h-[40px] pl-9 pr-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
               />
             </div>
           </div>
 
           {/* Category Filter */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
             {CATEGORIES.map((cat) => (
               <button
                 key={cat}
                 type="button"
                 onClick={() => setCategoryFilter(cat)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                className={`min-h-[40px] px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                   categoryFilter === cat
                     ? 'bg-teal-700 text-white border-teal-700'
                     : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
@@ -272,7 +365,7 @@ export const PosView: React.FC<PosViewProps> = ({
               Không tìm thấy món ăn phù hợp với từ khóa.
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-72 overflow-y-auto pr-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[60vh] lg:max-h-72 overflow-y-auto pr-1">
               {filteredMenu.map((item) => {
                 const disabled = item.status === 'out_of_stock' || !selectedTable;
                 return (
@@ -281,7 +374,7 @@ export const PosView: React.FC<PosViewProps> = ({
                     type="button"
                     disabled={disabled}
                     onClick={() => selectedTable && onAddItem(selectedTable.id, item)}
-                    className={`text-left border rounded-lg p-3 flex items-center justify-between gap-3 transition-colors ${
+                    className={`min-h-[56px] text-left border rounded-lg p-3 flex items-center justify-between gap-3 transition-colors ${
                       disabled
                         ? 'bg-slate-50 border-slate-200 opacity-60 cursor-not-allowed'
                         : 'bg-white border-slate-200 hover:border-teal-600 hover:bg-teal-50/20'
@@ -294,12 +387,12 @@ export const PosView: React.FC<PosViewProps> = ({
                       <div className="text-xs text-slate-500 mt-0.5 flex items-center gap-2">
                         <span>{item.category}</span>
                         {item.status === 'out_of_stock' && (
-                          <span className="text-red-600 font-medium">· Hết món</span>
+                          <span className="text-red-600 font-medium whitespace-nowrap">· Hết món</span>
                         )}
                       </div>
                     </div>
                     <div className="text-right shrink-0">
-                      <div className="text-sm font-semibold text-teal-700 font-mono tabular-nums">
+                      <div className="text-sm font-semibold text-teal-700 font-mono tabular-nums whitespace-nowrap">
                         {formatVND(item.price)}
                       </div>
                     </div>
@@ -312,7 +405,11 @@ export const PosView: React.FC<PosViewProps> = ({
 
         {/* Active Table Order Cart */}
         {selectedTable && (
-          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+          <div
+            className={`${
+              mobileSection === 'cart' ? 'block' : 'hidden'
+            } lg:block bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4`}
+          >
             <div className="flex items-center justify-between pb-3.5 border-b border-slate-100">
               <div className="flex items-center gap-3">
                 <div className="w-9 h-9 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center">
@@ -347,22 +444,22 @@ export const PosView: React.FC<PosViewProps> = ({
               </div>
             ) : (
               <>
-                <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto pr-1">
+                <div className="divide-y divide-slate-100 max-h-[50vh] lg:max-h-64 overflow-y-auto pr-1">
                   {selectedTable.items.map((item) => (
                     <div
                       key={item.menuItemId}
-                      className="py-3 flex items-center justify-between gap-3"
+                      className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="text-sm font-medium text-slate-900 truncate">
                           {item.name}
                         </div>
-                        <div className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
+                        <div className="text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap mt-0.5">
                           {formatVND(item.price)}
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
                         <div className="inline-flex items-center border border-slate-200 rounded-lg bg-slate-50">
                           <button
                             type="button"
@@ -370,11 +467,11 @@ export const PosView: React.FC<PosViewProps> = ({
                               onUpdateQty(selectedTable.id, item.menuItemId, -1)
                             }
                             aria-label="Giảm số lượng"
-                            className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 rounded-l-lg transition-colors"
+                            className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 rounded-l-lg transition-colors"
                           >
                             <Minus className="w-3.5 h-3.5" />
                           </button>
-                          <span className="w-8 text-center text-xs font-semibold font-mono tabular-nums text-slate-900">
+                          <span className="w-9 text-center text-xs font-semibold font-mono tabular-nums text-slate-900">
                             {item.quantity}
                           </span>
                           <button
@@ -383,35 +480,37 @@ export const PosView: React.FC<PosViewProps> = ({
                               onUpdateQty(selectedTable.id, item.menuItemId, 1)
                             }
                             aria-label="Tăng số lượng"
-                            className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 rounded-r-lg transition-colors"
+                            className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 rounded-r-lg transition-colors"
                           >
                             <Plus className="w-3.5 h-3.5" />
                           </button>
                         </div>
 
-                        <div className="w-24 text-right text-sm font-semibold text-slate-900 font-mono tabular-nums">
-                          {formatVND(item.price * item.quantity)}
-                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <div className="sm:w-24 text-right text-sm font-semibold text-slate-900 font-mono tabular-nums whitespace-nowrap">
+                            {formatVND(item.price * item.quantity)}
+                          </div>
 
-                        <button
-                          type="button"
-                          onClick={() => onRemoveItem(selectedTable.id, item.menuItemId)}
-                          aria-label={`Xóa ${item.name}`}
-                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => onRemoveItem(selectedTable.id, item.menuItemId)}
+                            aria-label={`Xóa ${item.name}`}
+                            className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ))}
                 </div>
 
                 <div className="pt-4 border-t border-slate-200 space-y-4">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-medium text-slate-600">
                       Tổng tiền tạm tính
                     </span>
-                    <span className="text-xl font-bold text-teal-700 font-mono tabular-nums">
+                    <span className="text-xl font-bold text-teal-700 font-mono tabular-nums whitespace-nowrap">
                       {formatVND(selectedTableTotal)}
                     </span>
                   </div>
@@ -423,17 +522,17 @@ export const PosView: React.FC<PosViewProps> = ({
                         setPaymentMethod('cash');
                         setPayModalOpen(true);
                       }}
-                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap"
+                      className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap"
                     >
-                      <Receipt className="w-4 h-4" />
+                      <Receipt className="w-4 h-4 shrink-0" />
                       Thanh toán tại bàn
                     </button>
                     <button
                       type="button"
                       onClick={handleOpenChargeRoom}
-                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-slate-800 bg-amber-50 border border-amber-300 rounded-lg hover:bg-amber-100 transition-colors whitespace-nowrap"
+                      className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-slate-800 bg-amber-50 border border-amber-300 rounded-lg hover:bg-amber-100 transition-colors whitespace-nowrap"
                     >
-                      <BedDouble className="w-4 h-4 text-amber-700" />
+                      <BedDouble className="w-4 h-4 text-amber-700 shrink-0" />
                       Chuyển vào hóa đơn phòng
                     </button>
                   </div>
@@ -453,9 +552,9 @@ export const PosView: React.FC<PosViewProps> = ({
         maxWidthClass="max-w-lg"
       >
         <div className="space-y-5">
-          <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex items-center justify-between">
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-2">
             <span className="text-sm text-slate-600">Số tiền cần thanh toán</span>
-            <span className="text-xl font-bold text-teal-700 font-mono tabular-nums">
+            <span className="text-xl font-bold text-teal-700 font-mono tabular-nums whitespace-nowrap">
               {formatVND(selectedTableTotal)}
             </span>
           </div>
@@ -464,29 +563,29 @@ export const PosView: React.FC<PosViewProps> = ({
             <label className="block text-xs font-semibold text-slate-600 mb-2">
               Chọn phương thức thanh toán
             </label>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
               <button
                 type="button"
                 onClick={() => setPaymentMethod('cash')}
-                className={`flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg border text-sm font-medium transition-colors ${
+                className={`min-h-[44px] flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg border text-sm font-medium transition-colors whitespace-nowrap ${
                   paymentMethod === 'cash'
                     ? 'bg-teal-50 border-teal-700 text-teal-800'
                     : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
                 }`}
               >
-                <Wallet className="w-4 h-4" />
+                <Wallet className="w-4 h-4 shrink-0" />
                 Tiền mặt
               </button>
               <button
                 type="button"
                 onClick={() => setPaymentMethod('transfer')}
-                className={`flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg border text-sm font-medium transition-colors ${
+                className={`min-h-[44px] flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg border text-sm font-medium transition-colors whitespace-nowrap ${
                   paymentMethod === 'transfer'
                     ? 'bg-teal-50 border-teal-700 text-teal-800'
                     : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
                 }`}
               >
-                <CreditCard className="w-4 h-4" />
+                <CreditCard className="w-4 h-4 shrink-0" />
                 Chuyển khoản (QR)
               </button>
             </div>
@@ -499,18 +598,18 @@ export const PosView: React.FC<PosViewProps> = ({
             />
           )}
 
-          <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100">
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 sm:gap-3 pt-3 border-t border-slate-100">
             <button
               type="button"
               onClick={() => setPayModalOpen(false)}
-              className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
             >
               Hủy bỏ
             </button>
             <button
               type="button"
               onClick={handleConfirmPayAtDesk}
-              className="px-4 py-2 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors"
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap"
             >
               Xác nhận thanh toán
             </button>
@@ -527,9 +626,9 @@ export const PosView: React.FC<PosViewProps> = ({
         maxWidthClass="max-w-lg"
       >
         <div className="space-y-4">
-          <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 flex items-center justify-between text-sm">
+          <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-sm">
             <span className="text-amber-900">Số tiền sẽ ghi nợ vào phòng</span>
-            <span className="font-bold text-amber-900 font-mono tabular-nums">
+            <span className="font-bold text-amber-900 font-mono tabular-nums whitespace-nowrap">
               {formatVND(selectedTableTotal)}
             </span>
           </div>
@@ -550,21 +649,21 @@ export const PosView: React.FC<PosViewProps> = ({
                     key={room.id}
                     type="button"
                     onClick={() => setTargetRoomId(room.id)}
-                    className={`w-full text-left border rounded-xl p-3.5 flex items-center justify-between transition-colors ${
+                    className={`w-full text-left border rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-2 transition-colors ${
                       isPicked
                         ? 'border-teal-700 bg-teal-50/50 ring-1 ring-teal-700'
                         : 'border-slate-200 bg-white hover:border-slate-300'
                     }`}
                   >
-                    <div>
-                      <div className="text-sm font-semibold text-slate-900">
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-slate-900 truncate">
                         Phòng {room.number} · {room.stay?.guestName}
                       </div>
                       <div className="text-xs text-slate-500 mt-0.5">
                         Tầng {room.floor} · {room.type} · SĐT: {room.stay?.phone}
                       </div>
                     </div>
-                    <div className="text-xs font-medium text-slate-600 tabular-nums">
+                    <div className="text-xs font-medium text-slate-600 tabular-nums whitespace-nowrap">
                       Đã ghi nợ: {room.stay?.charges.length || 0} đơn
                     </div>
                   </button>
@@ -573,11 +672,11 @@ export const PosView: React.FC<PosViewProps> = ({
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100">
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 sm:gap-3 pt-3 border-t border-slate-100">
             <button
               type="button"
               onClick={() => setChargeRoomModalOpen(false)}
-              className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
             >
               Hủy bỏ
             </button>
@@ -585,7 +684,7 @@ export const PosView: React.FC<PosViewProps> = ({
               type="button"
               disabled={!targetRoomId || occupiedRooms.length === 0}
               onClick={handleConfirmChargeRoom}
-              className="px-4 py-2 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
             >
               Xác nhận ghi nợ vào phòng
             </button>

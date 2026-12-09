@@ -273,14 +273,16 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
           </select>
 
           {!createNewMode && supplierCommonIngredients.length > 0 && (
-            <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] text-slate-500 mr-1">Mặt hàng thường nhập:</span>
+            <div className="mt-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              <span className="text-[11px] text-slate-500 mr-1 whitespace-nowrap shrink-0">
+                Mặt hàng thường nhập:
+              </span>
               {supplierCommonIngredients.map((ing) => (
                 <button
                   key={ing.id}
                   type="button"
                   onClick={() => handleSelectExistingIngredient(ing.id)}
-                  className={`px-2.5 py-1 text-xs rounded-md border transition-colors ${
+                  className={`min-h-[34px] px-2.5 py-1 text-xs rounded-md border transition-colors whitespace-nowrap shrink-0 ${
                     ingredientId === ing.id
                       ? 'bg-teal-700 text-white border-teal-700'
                       : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
@@ -452,20 +454,20 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
         </div>
 
         {/* Calculation Preview Strip */}
-        <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-3 grid grid-cols-3 gap-4 text-xs">
+        <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-3 grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4 text-xs">
           <div>
             <div className="text-slate-500">Tồn sau nhập</div>
-            <div className="font-mono font-bold text-emerald-700 tabular-nums mt-0.5">
+            <div className="font-mono font-bold text-emerald-700 tabular-nums whitespace-nowrap mt-0.5">
               {formatQuantity(stockBefore)} → {formatQuantity(stockAfter)} {activeUnit}
             </div>
           </div>
           <div>
             <div className="text-slate-500">Tổng giá trị phiếu</div>
-            <div className="font-mono font-bold text-slate-900 tabular-nums mt-0.5">
+            <div className="font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap mt-0.5">
               {formatVND(totalAmount)}
             </div>
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="text-slate-500">Người lập phiếu</div>
             <div className="font-medium text-slate-800 truncate mt-0.5">
               {getActorDisplay(currentUserProfile)}
@@ -484,18 +486,18 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
           />
         </div>
 
-        <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
+        <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 sm:gap-3 pt-4 border-t border-slate-100">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+            className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
           >
             Hủy bỏ
           </button>
           <button
             type="submit"
             disabled={submitting}
-            className="px-4 py-2 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-60 transition-colors"
+            className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-60 transition-colors whitespace-nowrap"
           >
             {submitting ? 'Đang lưu phiếu...' : 'Lưu phiếu nhập kho'}
           </button>
@@ -755,11 +757,11 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
           </div>
 
           {/* Preview Strip */}
-          <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-3 grid grid-cols-2 gap-4 text-xs">
+          <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-3 grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 text-xs">
             <div>
               <div className="text-slate-500">Biến động tồn kho</div>
               <div
-                className={`font-mono font-bold tabular-nums mt-0.5 ${
+                className={`font-mono font-bold tabular-nums whitespace-nowrap mt-0.5 ${
                   stockAfter < 0 ? 'text-red-700' : 'text-slate-900'
                 }`}
               >
@@ -767,7 +769,7 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
                 {selectedIngredient?.unit}
               </div>
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="text-slate-500">Người lập phiếu</div>
               <div className="font-medium text-slate-800 truncate mt-0.5">
                 {getActorDisplay(currentUserProfile)}
@@ -786,18 +788,18 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
             />
           </div>
 
-          <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 sm:gap-3 pt-4 border-t border-slate-100">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
             >
               Hủy bỏ
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="px-4 py-2 text-sm font-semibold text-white bg-amber-700 rounded-lg hover:bg-amber-800 disabled:opacity-60 transition-colors"
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-semibold text-white bg-amber-700 rounded-lg hover:bg-amber-800 disabled:opacity-60 transition-colors whitespace-nowrap"
             >
               {submitting ? 'Đang lưu phiếu...' : 'Lưu phiếu xuất kho'}
             </button>
@@ -893,13 +895,13 @@ export const InventorySlipDetailModal: React.FC<InventorySlipDetailModalProps> =
             <>
               <div>
                 <div className="text-xs text-slate-500">Đơn giá nhập</div>
-                <div className="font-mono font-medium text-slate-900 tabular-nums mt-0.5">
+                <div className="font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap mt-0.5">
                   {formatVND(transaction.unitPrice || 0)} / {transaction.unit}
                 </div>
               </div>
               <div>
                 <div className="text-xs text-slate-500">Tổng thành tiền</div>
-                <div className="font-mono font-bold text-teal-700 tabular-nums mt-0.5">
+                <div className="font-mono font-bold text-teal-700 tabular-nums whitespace-nowrap mt-0.5">
                   {formatVND(transaction.totalAmount || 0)}
                 </div>
               </div>
@@ -930,7 +932,7 @@ export const InventorySlipDetailModal: React.FC<InventorySlipDetailModalProps> =
                   </span>
                 )}
                 {transaction.createdByEmail && (
-                  <div className="text-xs text-slate-500">{transaction.createdByEmail}</div>
+                  <div className="text-xs text-slate-500 break-all">{transaction.createdByEmail}</div>
                 )}
               </div>
             ) : (
@@ -950,7 +952,7 @@ export const InventorySlipDetailModal: React.FC<InventorySlipDetailModalProps> =
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-sm font-medium text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors"
+            className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-medium text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap"
           >
             Đóng
           </button>
