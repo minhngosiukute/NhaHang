@@ -111,12 +111,18 @@ export interface DiningTable {
   startedAt?: string;
 }
 
+export interface MenuRecipeItem {
+  ingredientId: string;
+  quantity: number;
+}
+
 export interface MenuItem {
   id: string;
   name: string;
   category: MenuCategory;
   price: number;
   status: MenuStatus;
+  recipe?: MenuRecipeItem[];
 }
 
 export interface Invoice {
@@ -182,10 +188,27 @@ export interface Supplier {
 
 export type InventoryTransactionType = 'import' | 'export';
 
+export type InventoryTransactionSource = 'manual' | 'pos_auto';
+
+export interface InventoryTransactionItem {
+  ingredientId: string;
+  ingredientCode: string;
+  ingredientName: string;
+  unit: string;
+  quantity: number;
+  unitPrice?: number;
+  subtotal?: number;
+  stockBefore: number;
+  stockAfter: number;
+}
+
 export interface InventoryTransaction {
   id: string;
   code: string;
   type: InventoryTransactionType;
+  source?: InventoryTransactionSource;
+  invoiceId?: string;
+  chargeId?: string;
   ingredientId: string;
   ingredientCode: string;
   ingredientName: string;
@@ -195,6 +218,7 @@ export interface InventoryTransaction {
   totalAmount?: number;
   stockBefore: number;
   stockAfter: number;
+  items?: InventoryTransactionItem[];
   supplierId?: string;
   supplierName?: string;
   reason?: string;
@@ -204,6 +228,23 @@ export interface InventoryTransaction {
   createdByName?: string;
   createdByEmail?: string;
   createdByRole?: UserRole;
+}
+
+export interface StockDeductionWarning {
+  ingredientId: string;
+  ingredientName: string;
+  unit: string;
+  stockAfter: number;
+  minStock: number;
+  status: 'negative' | 'empty' | 'low';
+}
+
+export interface InvoiceDeleteResult {
+  refundedItems: Array<{
+    ingredientName: string;
+    quantity: number;
+    unit: string;
+  }>;
 }
 
 export interface HospitalityState {

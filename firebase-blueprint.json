@@ -307,6 +307,9 @@
           "type": "string",
           "enum": ["available", "out_of_stock"]
         },
+        "recipe": {
+          "type": "array"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -586,6 +589,22 @@
           "type": "string",
           "enum": ["import", "export"]
         },
+        "source": {
+          "type": "string",
+          "enum": ["manual", "pos_auto"]
+        },
+        "invoiceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chargeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
         "ingredientId": {
           "type": "string",
           "minLength": 1,
@@ -621,6 +640,9 @@
         },
         "stockAfter": {
           "type": "number"
+        },
+        "items": {
+          "type": "array"
         },
         "supplierId": {
           "type": "string",

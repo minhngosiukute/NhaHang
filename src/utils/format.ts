@@ -93,8 +93,8 @@ export function generateInventorySlipCode(
 }
 
 export function formatQuantity(value: number): string {
-  const rounded = Math.round(value * 1000) / 1000;
+  const rounded = Math.round(value * 10000) / 10000;
   return new Intl.NumberFormat('vi-VN', {
-    maximumFractionDigits: 3,
+    maximumFractionDigits: 4,
   }).format(rounded);
 }

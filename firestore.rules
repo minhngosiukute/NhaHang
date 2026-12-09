@@ -271,14 +271,32 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidRecipeList(recipe) {
+      return recipe is list
+        && recipe.size() <= 50
+        && (
+          recipe.size() == 0
+          || (
+            recipe[0] is map
+            && recipe[0].keys().hasAll(['ingredientId', 'quantity'])
+            && recipe[0].keys().hasOnly(['ingredientId', 'quantity'])
+            && isValidId(recipe[0].ingredientId)
+            && recipe[0].quantity is number
+            && recipe[0].quantity > 0
+            && recipe[0].quantity <= 100000
+          )
+        );
+    }
+
     function isValidMenuItem(data) {
       return data.keys().hasAll(['ownerId', 'name', 'category', 'price', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'name', 'category', 'price', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'category', 'price', 'status', 'recipe', 'createdAt', 'updatedAt'])
         && data.ownerId is string && isValidId(data.ownerId)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.category in ['Khai vị', 'Món chính', 'Đồ uống', 'Tráng miệng']
         && data.price is number && data.price > 0 && data.price <= 50000000
         && data.status in ['available', 'out_of_stock']
+        && (!('recipe' in data) || isValidRecipeList(data.recipe))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -381,20 +399,48 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidInventoryTransactionItems(items) {
+      return items is list
+        && items.size() >= 1
+        && items.size() <= 50
+        && items[0] is map
+        && items[0].keys().hasAll([
+          'ingredientId', 'ingredientCode', 'ingredientName',
+          'unit', 'quantity', 'stockBefore', 'stockAfter'
+        ])
+        && items[0].keys().hasOnly([
+          'ingredientId', 'ingredientCode', 'ingredientName',
+          'unit', 'quantity', 'unitPrice', 'subtotal', 'stockBefore', 'stockAfter'
+        ])
+        && isValidId(items[0].ingredientId)
+        && items[0].ingredientCode is string && items[0].ingredientCode.size() >= 1 && items[0].ingredientCode.size() <= 32
+        && items[0].ingredientName is string && items[0].ingredientName.size() >= 1 && items[0].ingredientName.size() <= 120
+        && items[0].unit is string && items[0].unit.size() >= 1 && items[0].unit.size() <= 30
+        && items[0].quantity is number && items[0].quantity > 0 && items[0].quantity <= 10000000
+        && (!('unitPrice' in items[0]) || (items[0].unitPrice is number && items[0].unitPrice >= 0 && items[0].unitPrice <= 100000000))
+        && (!('subtotal' in items[0]) || (items[0].subtotal is number && items[0].subtotal >= 0 && items[0].subtotal <= 10000000000))
+        && items[0].stockBefore is number && items[0].stockBefore >= -1000000 && items[0].stockBefore <= 10000000
+        && items[0].stockAfter is number && items[0].stockAfter >= -1000000 && items[0].stockAfter <= 10000000;
+    }
+
     function isValidInventoryTransaction(data) {
       return data.keys().hasAll([
           'ownerId', 'code', 'type', 'ingredientId', 'ingredientCode', 'ingredientName',
           'unit', 'quantity', 'stockBefore', 'stockAfter', 'occurredAt', 'createdAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'code', 'type', 'ingredientId', 'ingredientCode', 'ingredientName',
-          'unit', 'quantity', 'unitPrice', 'totalAmount', 'stockBefore', 'stockAfter',
+          'ownerId', 'code', 'type', 'source', 'invoiceId', 'chargeId',
+          'ingredientId', 'ingredientCode', 'ingredientName',
+          'unit', 'quantity', 'unitPrice', 'totalAmount', 'stockBefore', 'stockAfter', 'items',
           'supplierId', 'supplierName', 'reason', 'occurredAt', 'note',
           'createdByUid', 'createdByName', 'createdByEmail', 'createdByRole', 'createdAt'
         ])
         && data.ownerId is string && isValidId(data.ownerId)
         && data.code is string && data.code.size() >= 4 && data.code.size() <= 32
         && data.type in ['import', 'export']
+        && (!('source' in data) || data.source in ['manual', 'pos_auto'])
+        && (!('invoiceId' in data) || (data.invoiceId is string && isValidId(data.invoiceId)))
+        && (!('chargeId' in data) || (data.chargeId is string && isValidId(data.chargeId)))
         && data.ingredientId is string && isValidId(data.ingredientId)
         && data.ingredientCode is string && data.ingredientCode.size() >= 1 && data.ingredientCode.size() <= 32
         && data.ingredientName is string && data.ingredientName.size() >= 1 && data.ingredientName.size() <= 120
@@ -404,6 +450,7 @@ service cloud.firestore {
         && (!('totalAmount' in data) || (data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 10000000000))
         && data.stockBefore is number && data.stockBefore >= -1000000 && data.stockBefore <= 10000000
         && data.stockAfter is number && data.stockAfter >= -1000000 && data.stockAfter <= 10000000
+        && (!('items' in data) || isValidInventoryTransactionItems(data.items))
         && (!('supplierId' in data) || (data.supplierId is string && isValidId(data.supplierId)))
         && (!('supplierName' in data) || (data.supplierName is string && data.supplierName.size() <= 120))
         && (!('reason' in data) || (data.reason is string && data.reason.size() <= 120))
@@ -728,7 +775,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (hasPermission('manageCatalog') || canCustomOperate())
         && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'price', 'status', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'price', 'status', 'recipe', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
         );
       allow delete: if isValidId(menuItemId)
@@ -781,8 +828,26 @@ service cloud.firestore {
 
     match /ingredients/{ingredientId} {
       allow get: if isValidId(ingredientId)
-        && ((isActiveUser() && (hasPermission('manageInventory') || hasPermission('resetData'))) || canCustomOperate());
-      allow list: if (isActiveUser() && (hasPermission('manageInventory') || hasPermission('resetData'))) || canCustomOperate();
+        && (
+          (isActiveUser() && (
+            hasPermission('manageInventory')
+            || hasPermission('manageCatalog')
+            || hasPermission('managePos')
+            || hasPermission('manageInvoices')
+            || hasPermission('resetData')
+          ))
+          || canCustomOperate()
+        );
+      allow list: if (
+          isActiveUser()
+          && (
+            hasPermission('manageInventory')
+            || hasPermission('manageCatalog')
+            || hasPermission('managePos')
+            || hasPermission('manageInvoices')
+            || hasPermission('resetData')
+          )
+        ) || canCustomOperate();
       allow create: if isValidId(ingredientId)
         && isValidIngredient(incoming())
         && incoming().createdAt == request.time
@@ -796,19 +861,34 @@ service cloud.firestore {
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && ((isActiveUser() && (hasPermission('manageInventory') || hasPermission('resetData'))) || canCustomOperate())
         && (
           (
-            (hasPermission('manageInventory') || canCustomOperate())
+            isActiveUser()
+            && (
+              (
+                hasPermission('manageInventory')
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'code', 'name', 'category', 'unit',
+                  'currentStock', 'minStock', 'lastImportPrice', 'defaultSupplierId', 'updatedAt'
+                ])
+              )
+              || (
+                (hasPermission('managePos') || hasPermission('manageInvoices'))
+                && incoming().diff(existing()).affectedKeys().hasOnly(['currentStock', 'updatedAt'])
+              )
+              || (
+                hasPermission('resetData')
+                && incoming().currentStock == 0
+                && incoming().diff(existing()).affectedKeys().hasOnly(['currentStock', 'updatedAt'])
+              )
+            )
+          )
+          || (
+            canCustomOperate()
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'code', 'name', 'category', 'unit',
               'currentStock', 'minStock', 'lastImportPrice', 'defaultSupplierId', 'updatedAt'
             ])
-          )
-          || (
-            (hasPermission('resetData') || canCustomOperate())
-            && incoming().currentStock == 0
-            && incoming().diff(existing()).affectedKeys().hasOnly(['currentStock', 'updatedAt'])
           )
         );
       allow delete: if isValidId(ingredientId)
@@ -842,13 +922,41 @@ service cloud.firestore {
 
     match /inventoryTransactions/{transactionId} {
       allow get: if isValidId(transactionId)
-        && ((isActiveUser() && (hasPermission('manageInventory') || hasPermission('resetData'))) || canCustomOperate());
-      allow list: if (isActiveUser() && (hasPermission('manageInventory') || hasPermission('resetData'))) || canCustomOperate();
+        && (
+          (isActiveUser() && (
+            hasPermission('manageInventory')
+            || hasPermission('managePos')
+            || hasPermission('manageInvoices')
+            || hasPermission('resetData')
+          ))
+          || canCustomOperate()
+        );
+      allow list: if (
+          isActiveUser()
+          && (
+            hasPermission('manageInventory')
+            || hasPermission('managePos')
+            || hasPermission('manageInvoices')
+            || hasPermission('resetData')
+          )
+        ) || canCustomOperate();
       allow create: if isValidId(transactionId)
         && isValidInventoryTransaction(incoming())
         && incoming().createdAt == request.time
         && (
-          (isActiveUser() && (hasPermission('manageInventory') || hasPermission('resetData')) && incoming().ownerId == request.auth.uid)
+          (
+            isActiveUser()
+            && incoming().ownerId == request.auth.uid
+            && (
+              hasPermission('manageInventory')
+              || hasPermission('resetData')
+              || (
+                (hasPermission('managePos') || hasPermission('manageInvoices'))
+                && 'source' in incoming()
+                && incoming().source == 'pos_auto'
+              )
+            )
+          )
           || (canCustomOperate() && isValidActiveUserRef(incoming().ownerId))
         );
       allow update: if false;

@@ -18,9 +18,10 @@ import {
   MenuItem,
   PaymentMethod,
   Room,
+  StockDeductionWarning,
   TableZone,
 } from '../../types';
-import { formatTimeVN, formatVND } from '../../utils/format';
+import { formatQuantity, formatTimeVN, formatVND } from '../../utils/format';
 import { BankTransferQR } from '../ui/BankTransferQR';
 import { Modal } from '../ui/Modal';
 
@@ -31,8 +32,14 @@ interface PosViewProps {
   onAddItem: (tableId: string, menuItem: MenuItem) => void;
   onUpdateQty: (tableId: string, menuItemId: string, delta: number) => void;
   onRemoveItem: (tableId: string, menuItemId: string) => void;
-  onPayTable: (tableId: string, method: PaymentMethod) => Promise<Invoice | null>;
-  onChargeToRoom: (tableId: string, roomId: string) => void;
+  onPayTable: (
+    tableId: string,
+    method: PaymentMethod
+  ) => Promise<{ invoice: Invoice; stockWarnings: StockDeductionWarning[] } | null>;
+  onChargeToRoom: (
+    tableId: string,
+    roomId: string
+  ) => Promise<{ stockWarnings: StockDeductionWarning[] } | null>;
   onShowToast: (
     type: 'success' | 'error' | 'info' | 'warning',
     title: string,
@@ -98,18 +105,39 @@ export const PosView: React.FC<PosViewProps> = ({
     return selectedTable.items.reduce((sum, i) => sum + i.price * i.quantity, 0);
   }, [selectedTable]);
 
+  const emitStockWarningsToast = (warnings: StockDeductionWarning[]) => {
+    if (!warnings || warnings.length === 0) return;
+    const summary = warnings
+      .map((w) => {
+        const tag =
+          w.status === 'negative'
+            ? 'âm kho'
+            : w.status === 'empty'
+              ? 'hết hàng'
+              : 'dưới định mức';
+        return `${w.ingredientName} (${formatQuantity(w.stockAfter)} ${w.unit} · ${tag})`;
+      })
+      .join('; ');
+    onShowToast(
+      'warning',
+      `Cảnh báo tồn kho (${warnings.length} nguyên liệu cần nhập bổ sung)`,
+      summary
+    );
+  };
+
   const handleConfirmPayAtDesk = async () => {
     if (!selectedTable) return;
     const tableName = selectedTable.name;
-    const invoice = await onPayTable(selectedTable.id, paymentMethod);
+    const result = await onPayTable(selectedTable.id, paymentMethod);
     setPayModalOpen(false);
-    if (invoice) {
+    if (result?.invoice) {
       onShowToast(
         'success',
         `Đã thanh toán ${tableName}`,
-        `Hóa đơn ${invoice.code} · ${formatVND(invoice.totalAmount)}`
+        `Hóa đơn ${result.invoice.code} · ${formatVND(result.invoice.totalAmount)}`
       );
-      onOpenInvoice(invoice);
+      emitStockWarningsToast(result.stockWarnings);
+      onOpenInvoice(result.invoice);
     }
   };
 
@@ -122,16 +150,21 @@ export const PosView: React.FC<PosViewProps> = ({
     setChargeRoomModalOpen(true);
   };
 
-  const handleConfirmChargeRoom = () => {
+  const handleConfirmChargeRoom = async () => {
     if (!selectedTable || !targetRoomId) return;
+    const tableName = selectedTable.name;
+    const chargeTotal = selectedTableTotal;
     const room = occupiedRooms.find((r) => r.id === targetRoomId);
-    onChargeToRoom(selectedTable.id, targetRoomId);
+    const result = await onChargeToRoom(selectedTable.id, targetRoomId);
     setChargeRoomModalOpen(false);
-    onShowToast(
-      'success',
-      `Đã chuyển hóa đơn ${selectedTable.name} về Phòng ${room?.number || ''}`,
-      `${formatVND(selectedTableTotal)} đã được ghi nợ vào hóa đơn phòng.`
-    );
+    if (result) {
+      onShowToast(
+        'success',
+        `Đã chuyển hóa đơn ${tableName} về Phòng ${room?.number || ''}`,
+        `${formatVND(chargeTotal)} đã được ghi nợ vào hóa đơn phòng.`
+      );
+      emitStockWarningsToast(result.stockWarnings);
+    }
   };
 
   const selectedTableItemCount = useMemo(() => {

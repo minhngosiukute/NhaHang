@@ -139,9 +139,12 @@ export default function App() {
     (type: ToastMessage['type'], title: string, description?: string) => {
       const id = generateId('toast');
       setToasts((prev) => [...prev, { id, type, title, description }]);
-      window.setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 3800);
+      window.setTimeout(
+        () => {
+          setToasts((prev) => prev.filter((t) => t.id !== id));
+        },
+        type === 'warning' ? 6500 : 1000
+      );
     },
     []
   );
@@ -533,6 +536,7 @@ export default function App() {
                 <CatalogView
                   rooms={store.state.rooms}
                   menu={store.state.menu}
+                  ingredients={store.state.ingredients}
                   onAddRoom={store.addRoom}
                   onUpdateRoom={store.updateRoom}
                   onDeleteRoom={store.deleteRoom}

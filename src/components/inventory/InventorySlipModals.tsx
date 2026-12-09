@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ArrowDownLeft, ArrowUpRight, Plus } from 'lucide-react';
+import { AlertTriangle, ArrowDownLeft, ArrowUpRight, Plus, Trash2 } from 'lucide-react';
 import {
   Ingredient,
   IngredientCategory,
   InventoryTransaction,
+  InventoryTransactionItem,
   Supplier,
   UserProfile,
 } from '../../types';
@@ -11,8 +12,10 @@ import {
   formatDateTimeVN,
   formatQuantity,
   formatVND,
+  generateId,
   generateIngredientCode,
 } from '../../utils/format';
+import { IngredientCombobox } from '../catalog/IngredientCombobox';
 import { Modal } from '../ui/Modal';
 
 export const INGREDIENT_CATEGORIES: IngredientCategory[] = [
@@ -32,6 +35,25 @@ export const EXPORT_REASONS = [
   'Khác',
 ] as const;
 
+export function getTransactionItems(tx: InventoryTransaction): InventoryTransactionItem[] {
+  if (Array.isArray(tx.items) && tx.items.length > 0) {
+    return tx.items;
+  }
+  return [
+    {
+      ingredientId: tx.ingredientId,
+      ingredientCode: tx.ingredientCode,
+      ingredientName: tx.ingredientName,
+      unit: tx.unit,
+      quantity: tx.quantity,
+      ...(typeof tx.unitPrice === 'number' ? { unitPrice: tx.unitPrice } : {}),
+      ...(typeof tx.totalAmount === 'number' ? { subtotal: tx.totalAmount } : {}),
+      stockBefore: tx.stockBefore,
+      stockAfter: tx.stockAfter,
+    },
+  ];
+}
+
 function toLocalDateTimeInputValue(date = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   const y = date.getFullYear();
@@ -49,9 +71,31 @@ function getActorDisplay(profile: UserProfile | null): string {
   return `${name} (${roleLabel})`;
 }
 
+function roundQty(val: number): number {
+  return Math.round(val * 10000) / 10000;
+}
+
 // ============================================================================
-// 1. IMPORT SLIP MODAL
+// 1. MULTI-ITEM IMPORT SLIP MODAL
 // ============================================================================
+interface ImportRowDraft {
+  key: string;
+  ingredientId: string;
+  quantity: string;
+  unitPrice: string;
+}
+
+export interface CreateImportSlipPayload {
+  supplierId?: string;
+  items: Array<{
+    ingredientId: string;
+    quantity: number;
+    unitPrice: number;
+  }>;
+  occurredAt: string;
+  note?: string;
+}
+
 interface ImportSlipModalProps {
   open: boolean;
   onClose: () => void;
@@ -60,21 +104,17 @@ interface ImportSlipModalProps {
   currentUserProfile: UserProfile | null;
   initialIngredientId?: string;
   initialSupplierId?: string;
-  onSubmitImport: (payload: {
-    ingredientId?: string;
-    newIngredient?: {
-      code: string;
-      name: string;
-      category: IngredientCategory;
-      unit: string;
-      minStock: number;
-    };
-    supplierId?: string;
-    quantity: number;
-    unitPrice: number;
-    occurredAt: string;
-    note?: string;
-  }) => Promise<InventoryTransaction | null>;
+  onQuickCreateIngredient: (payload: {
+    code: string;
+    name: string;
+    category: IngredientCategory;
+    unit: string;
+    currentStock: number;
+    minStock: number;
+    lastImportPrice: number;
+    defaultSupplierId?: string;
+  }) => Promise<Ingredient | null>;
+  onSubmitImport: (payload: CreateImportSlipPayload) => Promise<InventoryTransaction | null>;
   onShowToast: (
     type: 'success' | 'error' | 'info' | 'warning',
     title: string,
@@ -90,53 +130,68 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
   currentUserProfile,
   initialIngredientId,
   initialSupplierId,
+  onQuickCreateIngredient,
   onSubmitImport,
   onShowToast,
 }) => {
-  const [createNewMode, setCreateNewMode] = useState(false);
-  const [ingredientId, setIngredientId] = useState('');
+  const [rows, setRows] = useState<ImportRowDraft[]>([]);
+  const [supplierId, setSupplierId] = useState('');
+  const [occurredAtLocal, setOccurredAtLocal] = useState('');
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  // Quick-create ingredient inline panel state
+  const [quickCreateOpen, setQuickCreateOpen] = useState(false);
   const [newCode, setNewCode] = useState('');
   const [newName, setNewName] = useState('');
   const [newCategory, setNewCategory] = useState<IngredientCategory>('Thực phẩm tươi sống');
   const [newUnit, setNewUnit] = useState('kg');
   const [newMinStock, setNewMinStock] = useState('2');
-
-  const [supplierId, setSupplierId] = useState('');
-  const [quantity, setQuantity] = useState('1');
-  const [unitPrice, setUnitPrice] = useState('0');
-  const [occurredAtLocal, setOccurredAtLocal] = useState('');
-  const [note, setNote] = useState('');
-  const [error, setError] = useState('');
-  const [submitting, setSubmitting] = useState(false);
+  const [newImportPrice, setNewImportPrice] = useState('0');
+  const [creatingIng, setCreatingIng] = useState(false);
+  const [quickError, setQuickError] = useState('');
 
   useEffect(() => {
     if (!open) return;
     const preIng = initialIngredientId
       ? ingredients.find((i) => i.id === initialIngredientId)
       : ingredients[0];
-    const shouldStartNew = ingredients.length === 0;
 
-    setCreateNewMode(shouldStartNew);
-    setIngredientId(preIng?.id || '');
+    setRows(
+      preIng
+        ? [
+            {
+              key: generateId('imp_row'),
+              ingredientId: preIng.id,
+              quantity: '1',
+              unitPrice: preIng.lastImportPrice > 0 ? String(preIng.lastImportPrice) : '0',
+            },
+          ]
+        : []
+    );
+
+    const resolvedSupplier = initialSupplierId || preIng?.defaultSupplierId || '';
+    setSupplierId(resolvedSupplier);
+    setOccurredAtLocal(toLocalDateTimeInputValue(new Date()));
+    setNote('');
+    setError('');
+
+    setQuickCreateOpen(ingredients.length === 0);
     setNewCode(generateIngredientCode(ingredients.length));
     setNewName('');
     setNewCategory('Thực phẩm tươi sống');
     setNewUnit('kg');
     setNewMinStock('2');
-
-    const resolvedSupplier = initialSupplierId || preIng?.defaultSupplierId || '';
-    setSupplierId(resolvedSupplier);
-    setQuantity('1');
-    setUnitPrice(preIng && preIng.lastImportPrice > 0 ? String(preIng.lastImportPrice) : '0');
-    setOccurredAtLocal(toLocalDateTimeInputValue(new Date()));
-    setNote('');
-    setError('');
+    setNewImportPrice('0');
+    setQuickError('');
   }, [open, initialIngredientId, initialSupplierId, ingredients]);
 
-  const selectedIngredient = useMemo(
-    () => ingredients.find((i) => i.id === ingredientId),
-    [ingredients, ingredientId]
-  );
+  const ingredientMap = useMemo(() => {
+    const map = new Map<string, Ingredient>();
+    for (const ing of ingredients) map.set(ing.id, ing);
+    return map;
+  }, [ingredients]);
 
   const selectedSupplier = useMemo(
     () => suppliers.find((s) => s.id === supplierId),
@@ -146,55 +201,219 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
   const supplierCommonIngredients = useMemo(() => {
     if (!selectedSupplier || selectedSupplier.commonIngredientIds.length === 0) return [];
     return selectedSupplier.commonIngredientIds
-      .map((id) => ingredients.find((i) => i.id === id))
+      .map((id) => ingredientMap.get(id))
       .filter((item): item is Ingredient => Boolean(item));
-  }, [selectedSupplier, ingredients]);
+  }, [selectedSupplier, ingredientMap]);
 
-  const handleSelectExistingIngredient = (nextId: string) => {
-    setIngredientId(nextId);
-    const target = ingredients.find((i) => i.id === nextId);
-    if (target) {
-      if (target.lastImportPrice > 0) {
-        setUnitPrice(String(target.lastImportPrice));
+  const handleAddRow = () => {
+    const usedIds = new Set(rows.map((r) => r.ingredientId).filter(Boolean));
+    const nextIng = ingredients.find((ing) => !usedIds.has(ing.id));
+    if (!nextIng) return;
+    setRows((prev) => [
+      ...prev,
+      {
+        key: generateId('imp_row'),
+        ingredientId: nextIng.id,
+        quantity: '1',
+        unitPrice: nextIng.lastImportPrice > 0 ? String(nextIng.lastImportPrice) : '0',
+      },
+    ]);
+    setError('');
+  };
+
+  const handleRemoveRow = (key: string) => {
+    setRows((prev) => (prev.length > 1 ? prev.filter((r) => r.key !== key) : prev));
+    setError('');
+  };
+
+  const handleSelectRowIngredient = (key: string, nextIngId: string) => {
+    const ing = ingredientMap.get(nextIngId);
+    setRows((prev) =>
+      prev.map((row) =>
+        row.key === key
+          ? {
+              ...row,
+              ingredientId: nextIngId,
+              unitPrice: ing && ing.lastImportPrice > 0 ? String(ing.lastImportPrice) : '0',
+            }
+          : row
+      )
+    );
+    if (!supplierId && ing?.defaultSupplierId) {
+      setSupplierId(ing.defaultSupplierId);
+    }
+    setError('');
+  };
+
+  const handleUpdateRow = (key: string, patch: Partial<Pick<ImportRowDraft, 'quantity' | 'unitPrice'>>) => {
+    setRows((prev) => prev.map((row) => (row.key === key ? { ...row, ...patch } : row)));
+    setError('');
+  };
+
+  const handleQuickAddCommonIngredient = (ing: Ingredient) => {
+    setError('');
+    setRows((prev) => {
+      const existingIdx = prev.findIndex((r) => r.ingredientId === ing.id);
+      if (existingIdx >= 0) {
+        return prev.map((r, idx) =>
+          idx === existingIdx
+            ? { ...r, quantity: String(roundQty((Number(r.quantity) || 0) + 1)) }
+            : r
+        );
       }
-      if (!supplierId && target.defaultSupplierId) {
-        setSupplierId(target.defaultSupplierId);
+
+      const emptyIdx = prev.findIndex((r) => !r.ingredientId);
+      if (emptyIdx >= 0) {
+        return prev.map((r, idx) =>
+          idx === emptyIdx
+            ? {
+                ...r,
+                ingredientId: ing.id,
+                quantity: '1',
+                unitPrice: ing.lastImportPrice > 0 ? String(ing.lastImportPrice) : '0',
+              }
+            : r
+        );
       }
+
+      return [
+        ...prev,
+        {
+          key: generateId('imp_row'),
+          ingredientId: ing.id,
+          quantity: '1',
+          unitPrice: ing.lastImportPrice > 0 ? String(ing.lastImportPrice) : '0',
+        },
+      ];
+    });
+  };
+
+  const handleQuickCreateSubmit = async () => {
+    setQuickError('');
+    const trimmedName = newName.trim();
+    const trimmedUnit = newUnit.trim();
+    const minStockNum = Math.max(0, Number(newMinStock) || 0);
+    const priceNum = Math.max(0, Number(newImportPrice) || 0);
+
+    if (!trimmedName) {
+      setQuickError('Vui lòng nhập tên nguyên liệu mới.');
+      return;
+    }
+    if (!trimmedUnit) {
+      setQuickError('Vui lòng nhập đơn vị tính.');
+      return;
+    }
+
+    setCreatingIng(true);
+    try {
+      const created = await onQuickCreateIngredient({
+        code: newCode.trim() || generateIngredientCode(ingredients.length),
+        name: trimmedName,
+        category: newCategory,
+        unit: trimmedUnit,
+        currentStock: 0,
+        minStock: minStockNum,
+        lastImportPrice: priceNum,
+        ...(supplierId ? { defaultSupplierId: supplierId } : {}),
+      });
+
+      if (created) {
+        setRows((prev) => {
+          const emptyIdx = prev.findIndex((r) => !r.ingredientId);
+          const newRow: ImportRowDraft = {
+            key: generateId('imp_row'),
+            ingredientId: created.id,
+            quantity: '1',
+            unitPrice: String(priceNum),
+          };
+          if (emptyIdx >= 0) {
+            return prev.map((r, idx) => (idx === emptyIdx ? newRow : r));
+          }
+          return [...prev, newRow];
+        });
+        setQuickCreateOpen(false);
+        setNewCode(generateIngredientCode(ingredients.length + 1));
+        setNewName('');
+        setNewImportPrice('0');
+        onShowToast(
+          'success',
+          `Đã tạo và thêm "${created.name}" vào phiếu`,
+          `Mã: ${created.code} · ĐVT: ${created.unit}`
+        );
+      }
+    } finally {
+      setCreatingIng(false);
     }
   };
 
-  const qtyNum = Number(quantity) || 0;
-  const priceNum = Number(unitPrice) || 0;
-  const totalAmount = Math.max(0, Math.round(qtyNum * priceNum));
-  const stockBefore = createNewMode ? 0 : selectedIngredient?.currentStock || 0;
-  const stockAfter = Math.round((stockBefore + Math.max(0, qtyNum)) * 1000) / 1000;
-  const activeUnit = createNewMode ? newUnit.trim() || 'đơn vị' : selectedIngredient?.unit || '';
+  const summary = useMemo(() => {
+    let validCount = 0;
+    let totalQty = 0;
+    let totalValue = 0;
+    const units = new Set<string>();
+
+    for (const row of rows) {
+      const ing = ingredientMap.get(row.ingredientId);
+      const qty = Number(row.quantity) || 0;
+      const price = Number(row.unitPrice) || 0;
+      if (ing) {
+        validCount += 1;
+        units.add(ing.unit);
+      }
+      if (qty > 0) {
+        totalQty = roundQty(totalQty + qty);
+        totalValue += Math.max(0, Math.round(qty * Math.max(0, price)));
+      }
+    }
+
+    return {
+      validCount,
+      totalQty,
+      totalValue,
+      uniformUnit: units.size === 1 ? Array.from(units)[0] : '',
+    };
+  }, [rows, ingredientMap]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
 
-    if (createNewMode) {
-      if (!newName.trim()) {
-        setError('Vui lòng nhập tên nguyên liệu mới.');
-        return;
-      }
-      if (!newUnit.trim()) {
-        setError('Vui lòng nhập đơn vị tính.');
-        return;
-      }
-    } else if (!selectedIngredient) {
-      setError('Vui lòng chọn nguyên liệu cần nhập kho.');
+    if (rows.length === 0) {
+      setError('Vui lòng thêm ít nhất 1 nguyên liệu vào phiếu nhập.');
       return;
     }
 
-    if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
-      setError('Số lượng nhập phải lớn hơn 0.');
-      return;
-    }
-    if (!Number.isFinite(priceNum) || priceNum < 0) {
-      setError('Đơn giá nhập không hợp lệ.');
-      return;
+    const seen = new Set<string>();
+    const itemsPayload: CreateImportSlipPayload['items'] = [];
+
+    for (const row of rows) {
+      const ing = ingredientMap.get(row.ingredientId);
+      if (!ing) {
+        setError('Vui lòng chọn đầy đủ nguyên liệu cho tất cả các dòng.');
+        return;
+      }
+      if (seen.has(ing.id)) {
+        setError(`Nguyên liệu "${ing.name}" đang bị trùng dòng trong phiếu.`);
+        return;
+      }
+      seen.add(ing.id);
+
+      const qtyNum = Number(row.quantity);
+      const priceNum = Number(row.unitPrice);
+      if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
+        setError(`Số lượng nhập cho "${ing.name}" phải lớn hơn 0.`);
+        return;
+      }
+      if (!Number.isFinite(priceNum) || priceNum < 0) {
+        setError(`Đơn giá nhập cho "${ing.name}" không hợp lệ.`);
+        return;
+      }
+
+      itemsPayload.push({
+        ingredientId: ing.id,
+        quantity: roundQty(qtyNum),
+        unitPrice: Math.round(priceNum),
+      });
     }
 
     const parsedDate = occurredAtLocal ? new Date(occurredAtLocal) : new Date();
@@ -205,31 +424,22 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
     setSubmitting(true);
     try {
       const tx = await onSubmitImport({
-        ...(createNewMode
-          ? {
-              newIngredient: {
-                code: newCode.trim() || generateIngredientCode(ingredients.length),
-                name: newName.trim(),
-                category: newCategory,
-                unit: newUnit.trim(),
-                minStock: Math.max(0, Number(newMinStock) || 0),
-              },
-            }
-          : { ingredientId }),
         ...(supplierId ? { supplierId } : {}),
-        quantity: qtyNum,
-        unitPrice: priceNum,
+        items: itemsPayload,
         occurredAt: occurredIso,
         note: note.trim(),
       });
 
       if (tx) {
+        const slipItems = getTransactionItems(tx);
         onShowToast(
           'success',
           `Đã lập phiếu nhập ${tx.code}`,
-          `${tx.ingredientName}: +${formatQuantity(tx.quantity)} ${tx.unit} · Tồn mới: ${formatQuantity(
-            tx.stockAfter
-          )} ${tx.unit}`
+          slipItems.length === 1
+            ? `${slipItems[0].ingredientName}: +${formatQuantity(slipItems[0].quantity)} ${
+                slipItems[0].unit
+              } · Tồn mới: ${formatQuantity(slipItems[0].stockAfter)} ${slipItems[0].unit}`
+            : `${slipItems.length} nguyên liệu · Tổng giá trị: ${formatVND(tx.totalAmount || 0)}`
         );
         onClose();
       }
@@ -243,8 +453,8 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
       open={open}
       onClose={onClose}
       title="Lập phiếu Nhập kho nguyên liệu"
-      subtitle="Số lượng tồn kho và giá nhập gần nhất sẽ tự động cập nhật sau khi lưu"
-      maxWidthClass="max-w-xl"
+      subtitle="Hỗ trợ nhập nhiều mặt hàng cùng lúc; tồn kho và giá nhập gần nhất tự động cập nhật"
+      maxWidthClass="max-w-3xl"
     >
       <form onSubmit={handleSubmit} className="space-y-4">
         {error && (
@@ -253,70 +463,124 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
           </div>
         )}
 
-        {/* Supplier Selection */}
-        <div>
-          <label className="block text-xs font-medium text-slate-700 mb-1.5">
-            Nguồn cung cấp / Nhà cung cấp
-          </label>
-          <select
-            value={supplierId}
-            onChange={(e) => setSupplierId(e.target.value)}
-            className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-700"
-          >
-            <option value="">-- Không chọn / Nhập lẻ trực tiếp --</option>
-            {suppliers.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-                {s.phone ? ` (${s.phone})` : ''}
-              </option>
-            ))}
-          </select>
-
-          {!createNewMode && supplierCommonIngredients.length > 0 && (
-            <div className="mt-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-              <span className="text-[11px] text-slate-500 mr-1 whitespace-nowrap shrink-0">
-                Mặt hàng thường nhập:
-              </span>
-              {supplierCommonIngredients.map((ing) => (
-                <button
-                  key={ing.id}
-                  type="button"
-                  onClick={() => handleSelectExistingIngredient(ing.id)}
-                  className={`min-h-[34px] px-2.5 py-1 text-xs rounded-md border transition-colors whitespace-nowrap shrink-0 ${
-                    ingredientId === ing.id
-                      ? 'bg-teal-700 text-white border-teal-700'
-                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                  }`}
-                >
-                  {ing.name}
-                </button>
+        {/* Supplier Selection & Common Items */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">
+              Nguồn cung cấp / Nhà cung cấp
+            </label>
+            <select
+              value={supplierId}
+              onChange={(e) => setSupplierId(e.target.value)}
+              className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-700"
+            >
+              <option value="">-- Không chọn / Nhập lẻ trực tiếp --</option>
+              {suppliers.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                  {s.phone ? ` (${s.phone})` : ''}
+                </option>
               ))}
-            </div>
-          )}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">
+              Ngày giờ nhập
+            </label>
+            <input
+              type="datetime-local"
+              value={occurredAtLocal}
+              onChange={(e) => setOccurredAtLocal(e.target.value)}
+              className="w-full min-h-[40px] px-3 py-2 text-xs font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
+            />
+          </div>
         </div>
 
-        {/* Ingredient Selection or Quick Create */}
-        <div className="space-y-2.5 pt-1">
-          <div className="flex items-center justify-between gap-2">
-            <label className="text-xs font-medium text-slate-700">Nguyên liệu nhập kho *</label>
-            {ingredients.length > 0 && (
+        {supplierCommonIngredients.length > 0 && (
+          <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5">
+            <div className="text-[11px] font-medium text-slate-500 mb-1.5">
+              Mặt hàng thường nhập (bấm để thêm nhanh hoặc cộng +1 số lượng):
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {supplierCommonIngredients.map((ing) => {
+                const matchedRow = rows.find((r) => r.ingredientId === ing.id);
+                const qtyInSlip = matchedRow ? Number(matchedRow.quantity) || 0 : 0;
+
+                return (
+                  <button
+                    key={ing.id}
+                    type="button"
+                    onClick={() => handleQuickAddCommonIngredient(ing)}
+                    className={`min-h-[32px] px-2.5 py-1 text-xs rounded-md border transition-colors whitespace-nowrap ${
+                      matchedRow
+                        ? 'bg-teal-700 text-white border-teal-700 font-medium'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {matchedRow ? `+ ${ing.name} (${formatQuantity(qtyInSlip)})` : `+ ${ing.name}`}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Quick Create Ingredient Panel */}
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="text-xs font-semibold text-slate-800">
+              Danh sách nguyên liệu nhập ({rows.length}) *
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => {
-                  setCreateNewMode((prev) => !prev);
-                  setError('');
+                  setQuickCreateOpen((prev) => !prev);
+                  setQuickError('');
                 }}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:text-teal-800"
+                className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-teal-700 bg-white border border-teal-200 rounded-lg hover:bg-teal-50 transition-colors whitespace-nowrap"
               >
-                <Plus className="w-3.5 h-3.5" />
-                {createNewMode ? 'Chọn nguyên liệu có sẵn' : 'Tạo nhanh nguyên liệu mới'}
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                {quickCreateOpen ? 'Đóng tạo nhanh' : 'Tạo nhanh nguyên liệu mới'}
               </button>
-            )}
+
+              <button
+                type="button"
+                disabled={ingredients.length === 0 || rows.length >= ingredients.length}
+                onClick={handleAddRow}
+                className="min-h-[34px] inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                Thêm nguyên liệu vào phiếu
+              </button>
+            </div>
           </div>
 
-          {createNewMode ? (
-            <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {quickCreateOpen && (
+            <div className="bg-teal-50/50 border border-teal-200 rounded-lg p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-teal-900">
+                  Tạo nhanh nguyên liệu mới &amp; đưa vào phiếu
+                </div>
+                {ingredients.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setQuickCreateOpen(false)}
+                    className="text-xs text-slate-500 hover:text-slate-800"
+                  >
+                    Thu gọn
+                  </button>
+                )}
+              </div>
+
+              {quickError && (
+                <div className="bg-red-50 border border-red-200 text-red-700 text-xs rounded-md px-3 py-2">
+                  {quickError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div>
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">
                     Mã nguyên liệu
@@ -325,7 +589,7 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
                     type="text"
                     value={newCode}
                     onChange={(e) => setNewCode(e.target.value)}
-                    placeholder="NL001"
+                    placeholder="NL027"
                     className="w-full px-3 py-2 text-xs font-mono border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-700"
                   />
                 </div>
@@ -337,13 +601,13 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
                     type="text"
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
-                    placeholder="VD: Tôm sú tươi size 30"
+                    placeholder="VD: Bơ lạt Anchor khối 5kg"
                     className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-700"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
                 <div>
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">
                     Danh mục
@@ -351,7 +615,7 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
                   <select
                     value={newCategory}
                     onChange={(e) => setNewCategory(e.target.value as IngredientCategory)}
-                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-700"
+                    className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-700"
                   >
                     {INGREDIENT_CATEGORIES.map((cat) => (
                       <option key={cat} value={cat}>
@@ -370,7 +634,7 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
                     value={newUnit}
                     onChange={(e) => setNewUnit(e.target.value)}
                     placeholder="kg, thùng, chai..."
-                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-700"
+                    className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-700"
                   />
                   <datalist id="common-units-list">
                     {COMMON_UNITS.map((u) => (
@@ -380,7 +644,7 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                    Cảnh báo tối thiểu
+                    Định mức tối thiểu
                   </label>
                   <input
                     type="number"
@@ -388,83 +652,170 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
                     step="any"
                     value={newMinStock}
                     onChange={(e) => setNewMinStock(e.target.value)}
-                    className="w-full px-3 py-2 text-xs font-mono tabular-nums border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-700"
+                    className="w-full px-2.5 py-2 text-xs font-mono tabular-nums border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-700"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    Đơn giá nhập (VNĐ)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1000"
+                    value={newImportPrice}
+                    onChange={(e) => setNewImportPrice(e.target.value)}
+                    className="w-full px-2.5 py-2 text-xs font-mono tabular-nums border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-700"
                   />
                 </div>
               </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={creatingIng}
+                  onClick={handleQuickCreateSubmit}
+                  className="min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-60 transition-colors whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {creatingIng ? 'Đang tạo...' : 'Tạo & thêm vào phiếu'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Rows List */}
+          {rows.length === 0 ? (
+            <div className="bg-slate-50 border border-dashed border-slate-200 rounded-lg p-4 text-center text-xs text-slate-500">
+              Chưa có nguyên liệu nào trong phiếu. Hãy tạo nhanh nguyên liệu mới hoặc bấm{' '}
+              <span className="font-semibold text-slate-700">+ Thêm nguyên liệu vào phiếu</span>.
             </div>
           ) : (
-            <div>
-              <select
-                value={ingredientId}
-                onChange={(e) => handleSelectExistingIngredient(e.target.value)}
-                className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-700"
-              >
-                {ingredients.map((ing) => (
-                  <option key={ing.id} value={ing.id}>
-                    {ing.code} · {ing.name} (Tồn: {formatQuantity(ing.currentStock)} {ing.unit})
-                  </option>
-                ))}
-              </select>
+            <div className="space-y-2.5 max-h-72 overflow-y-auto pr-0.5">
+              {rows.map((row, idx) => {
+                const selectedIng = ingredientMap.get(row.ingredientId);
+                const otherUsedIds = new Set(
+                  rows
+                    .filter((r) => r.key !== row.key && r.ingredientId)
+                    .map((r) => r.ingredientId)
+                );
+                const qtyNum = Math.max(0, Number(row.quantity) || 0);
+                const priceNum = Math.max(0, Number(row.unitPrice) || 0);
+                const lineSubtotal = Math.round(qtyNum * priceNum);
+                const stockBefore = selectedIng?.currentStock ?? 0;
+                const stockAfter = roundQty(stockBefore + qtyNum);
+
+                return (
+                  <div
+                    key={row.key}
+                    className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2.5"
+                  >
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                      <div className="sm:col-span-5 min-w-0">
+                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                          Mặt hàng #{idx + 1}
+                        </label>
+                        <IngredientCombobox
+                          ingredients={ingredients}
+                          value={row.ingredientId}
+                          usedIngredientIds={otherUsedIds}
+                          onChange={(nextId) => handleSelectRowIngredient(row.key, nextId)}
+                          ariaLabel={`Chọn nguyên liệu dòng ${idx + 1}`}
+                          showStock
+                        />
+                      </div>
+
+                      <div className="sm:col-span-3">
+                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                          Số lượng nhập
+                        </label>
+                        <div className="flex items-center border border-slate-200 rounded-md bg-white overflow-hidden">
+                          <input
+                            type="number"
+                            min="0.0001"
+                            step="any"
+                            value={row.quantity}
+                            onChange={(e) =>
+                              handleUpdateRow(row.key, { quantity: e.target.value })
+                            }
+                            aria-label="Số lượng nhập"
+                            className="w-full min-w-0 min-h-[38px] px-2.5 py-1.5 text-xs font-mono tabular-nums focus:outline-none"
+                          />
+                          <span className="px-2 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 border-l border-slate-200 whitespace-nowrap">
+                            {selectedIng?.unit || 'đv'}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="sm:col-span-3">
+                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                          Đơn giá (VNĐ)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1000"
+                          value={row.unitPrice}
+                          onChange={(e) =>
+                            handleUpdateRow(row.key, { unitPrice: e.target.value })
+                          }
+                          aria-label="Đơn giá nhập"
+                          className="w-full min-h-[38px] px-2.5 py-1.5 text-xs font-mono tabular-nums border border-slate-200 rounded-md bg-white focus:outline-none focus:border-teal-700"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-1 flex justify-end">
+                        <button
+                          type="button"
+                          disabled={rows.length <= 1}
+                          onClick={() => handleRemoveRow(row.key)}
+                          title="Xóa dòng nguyên liệu"
+                          aria-label="Xóa dòng nguyên liệu"
+                          className="w-full sm:w-auto min-w-[38px] min-h-[38px] flex items-center justify-center gap-1 px-2 text-red-600 bg-white border border-slate-200 rounded-md hover:bg-red-50 hover:border-red-200 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                          <span className="sm:hidden text-xs font-medium">Xóa dòng</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {selectedIng && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1.5 border-t border-slate-200/70">
+                        <span className="font-mono font-medium text-emerald-700 tabular-nums whitespace-nowrap">
+                          Tồn: {formatQuantity(stockBefore)} → {formatQuantity(stockAfter)}{' '}
+                          {selectedIng.unit}
+                        </span>
+                        <span className="font-mono font-semibold text-slate-800 tabular-nums whitespace-nowrap">
+                          Thành tiền: {formatVND(lineSubtotal)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
 
-        {/* Quantity, Unit Price, Timestamp */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        {/* Summary Strip */}
+        <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-3 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              Số lượng nhập ({activeUnit || 'ĐVT'}) *
-            </label>
-            <input
-              type="number"
-              min="0.001"
-              step="any"
-              value={quantity}
-              onChange={(e) => setQuantity(e.target.value)}
-              className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
-            />
+            <div className="text-slate-500">Tổng số mặt hàng</div>
+            <div className="font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap mt-0.5">
+              {summary.validCount} nguyên liệu
+            </div>
           </div>
-
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              Đơn giá nhập (VNĐ)
-            </label>
-            <input
-              type="number"
-              min="0"
-              step="1000"
-              value={unitPrice}
-              onChange={(e) => setUnitPrice(e.target.value)}
-              className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              Ngày giờ nhập
-            </label>
-            <input
-              type="datetime-local"
-              value={occurredAtLocal}
-              onChange={(e) => setOccurredAtLocal(e.target.value)}
-              className="w-full px-3 py-2.5 text-xs font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
-            />
-          </div>
-        </div>
-
-        {/* Calculation Preview Strip */}
-        <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-3 grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4 text-xs">
-          <div>
-            <div className="text-slate-500">Tồn sau nhập</div>
+            <div className="text-slate-500">Tổng số lượng</div>
             <div className="font-mono font-bold text-emerald-700 tabular-nums whitespace-nowrap mt-0.5">
-              {formatQuantity(stockBefore)} → {formatQuantity(stockAfter)} {activeUnit}
+              +{formatQuantity(summary.totalQty)}
+              {summary.uniformUnit ? ` ${summary.uniformUnit}` : ''}
             </div>
           </div>
           <div>
             <div className="text-slate-500">Tổng giá trị phiếu</div>
-            <div className="font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap mt-0.5">
-              {formatVND(totalAmount)}
+            <div className="font-mono font-bold text-teal-800 tabular-nums whitespace-nowrap mt-0.5">
+              {formatVND(summary.totalValue)}
             </div>
           </div>
           <div className="min-w-0">
@@ -476,12 +827,12 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
         </div>
 
         <div>
-          <label className="block text-xs font-medium text-slate-700 mb-1.5">Ghi chú</label>
+          <label className="block text-xs font-medium text-slate-700 mb-1.5">Ghi chú chung</label>
           <input
             type="text"
             value={note}
             onChange={(e) => setNote(e.target.value)}
-            placeholder="VD: Nhập theo hóa đơn NCC sáng nay..."
+            placeholder="VD: Nhập hàng tổng hợp theo hóa đơn NCC sáng nay..."
             className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
           />
         </div>
@@ -496,7 +847,7 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
           </button>
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || rows.length === 0}
             className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-60 transition-colors whitespace-nowrap"
           >
             {submitting ? 'Đang lưu phiếu...' : 'Lưu phiếu nhập kho'}
@@ -508,21 +859,31 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
 };
 
 // ============================================================================
-// 2. EXPORT SLIP MODAL
+// 2. MULTI-ITEM EXPORT SLIP MODAL
 // ============================================================================
+interface ExportRowDraft {
+  key: string;
+  ingredientId: string;
+  quantity: string;
+}
+
+export interface CreateExportSlipPayload {
+  items: Array<{
+    ingredientId: string;
+    quantity: number;
+  }>;
+  reason: string;
+  occurredAt: string;
+  note?: string;
+}
+
 interface ExportSlipModalProps {
   open: boolean;
   onClose: () => void;
   ingredients: Ingredient[];
   currentUserProfile: UserProfile | null;
   initialIngredientId?: string;
-  onSubmitExport: (payload: {
-    ingredientId: string;
-    quantity: number;
-    reason: string;
-    occurredAt: string;
-    note?: string;
-  }) => Promise<InventoryTransaction | null>;
+  onSubmitExport: (payload: CreateExportSlipPayload) => Promise<InventoryTransaction | null>;
   onShowToast: (
     type: 'success' | 'error' | 'info' | 'warning',
     title: string,
@@ -539,8 +900,7 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
   onSubmitExport,
   onShowToast,
 }) => {
-  const [ingredientId, setIngredientId] = useState('');
-  const [quantity, setQuantity] = useState('1');
+  const [rows, setRows] = useState<ExportRowDraft[]>([]);
   const [reasonSelect, setReasonSelect] = useState<string>(EXPORT_REASONS[0]);
   const [customReason, setCustomReason] = useState('');
   const [occurredAtLocal, setOccurredAtLocal] = useState('');
@@ -554,8 +914,18 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
     const preIng = initialIngredientId
       ? ingredients.find((i) => i.id === initialIngredientId)
       : ingredients[0];
-    setIngredientId(preIng?.id || '');
-    setQuantity('1');
+
+    setRows(
+      preIng
+        ? [
+            {
+              key: generateId('exp_row'),
+              ingredientId: preIng.id,
+              quantity: '1',
+            },
+          ]
+        : []
+    );
     setReasonSelect(EXPORT_REASONS[0]);
     setCustomReason('');
     setOccurredAtLocal(toLocalDateTimeInputValue(new Date()));
@@ -564,34 +934,137 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
     setError('');
   }, [open, initialIngredientId, ingredients]);
 
-  const selectedIngredient = useMemo(
-    () => ingredients.find((i) => i.id === ingredientId),
-    [ingredients, ingredientId]
-  );
+  const ingredientMap = useMemo(() => {
+    const map = new Map<string, Ingredient>();
+    for (const ing of ingredients) map.set(ing.id, ing);
+    return map;
+  }, [ingredients]);
 
-  const qtyNum = Number(quantity) || 0;
-  const stockBefore = selectedIngredient?.currentStock ?? 0;
-  const stockAfter = Math.round((stockBefore - Math.max(0, qtyNum)) * 1000) / 1000;
-  const exceedsStock = Boolean(selectedIngredient && qtyNum > stockBefore);
-
-  useEffect(() => {
+  const handleAddRow = () => {
+    const usedIds = new Set(rows.map((r) => r.ingredientId).filter(Boolean));
+    const nextIng = ingredients.find((ing) => !usedIds.has(ing.id));
+    if (!nextIng) return;
+    setRows((prev) => [
+      ...prev,
+      {
+        key: generateId('exp_row'),
+        ingredientId: nextIng.id,
+        quantity: '1',
+      },
+    ]);
     setConfirmOverstock(false);
-  }, [ingredientId, quantity]);
+    setError('');
+  };
+
+  const handleRemoveRow = (key: string) => {
+    setRows((prev) => (prev.length > 1 ? prev.filter((r) => r.key !== key) : prev));
+    setConfirmOverstock(false);
+    setError('');
+  };
+
+  const handleSelectRowIngredient = (key: string, nextIngId: string) => {
+    setRows((prev) =>
+      prev.map((row) => (row.key === key ? { ...row, ingredientId: nextIngId } : row))
+    );
+    setConfirmOverstock(false);
+    setError('');
+  };
+
+  const handleUpdateQuantity = (key: string, quantity: string) => {
+    setRows((prev) => prev.map((row) => (row.key === key ? { ...row, quantity } : row)));
+    setConfirmOverstock(false);
+    setError('');
+  };
+
+  const overstockItems = useMemo(() => {
+    const warnings: Array<{
+      name: string;
+      unit: string;
+      qty: number;
+      stockBefore: number;
+      stockAfter: number;
+    }> = [];
+
+    for (const row of rows) {
+      const ing = ingredientMap.get(row.ingredientId);
+      const qty = Number(row.quantity) || 0;
+      if (ing && qty > ing.currentStock) {
+        warnings.push({
+          name: ing.name,
+          unit: ing.unit,
+          qty,
+          stockBefore: ing.currentStock,
+          stockAfter: roundQty(ing.currentStock - qty),
+        });
+      }
+    }
+    return warnings;
+  }, [rows, ingredientMap]);
+
+  const summary = useMemo(() => {
+    let validCount = 0;
+    let totalQty = 0;
+    const units = new Set<string>();
+
+    for (const row of rows) {
+      const ing = ingredientMap.get(row.ingredientId);
+      const qty = Number(row.quantity) || 0;
+      if (ing) {
+        validCount += 1;
+        units.add(ing.unit);
+      }
+      if (qty > 0) {
+        totalQty = roundQty(totalQty + qty);
+      }
+    }
+
+    return {
+      validCount,
+      totalQty,
+      uniformUnit: units.size === 1 ? Array.from(units)[0] : '',
+    };
+  }, [rows, ingredientMap]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
 
-    if (!selectedIngredient) {
-      setError('Vui lòng chọn nguyên liệu cần xuất kho.');
+    if (rows.length === 0) {
+      setError('Vui lòng thêm ít nhất 1 nguyên liệu vào phiếu xuất.');
       return;
     }
-    if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
-      setError('Số lượng xuất phải lớn hơn 0.');
-      return;
+
+    const seen = new Set<string>();
+    const itemsPayload: CreateExportSlipPayload['items'] = [];
+
+    for (const row of rows) {
+      const ing = ingredientMap.get(row.ingredientId);
+      if (!ing) {
+        setError('Vui lòng chọn đầy đủ nguyên liệu cho tất cả các dòng.');
+        return;
+      }
+      if (seen.has(ing.id)) {
+        setError(`Nguyên liệu "${ing.name}" đang bị trùng dòng trong phiếu.`);
+        return;
+      }
+      seen.add(ing.id);
+
+      const qtyNum = Number(row.quantity);
+      if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
+        setError(`Số lượng xuất cho "${ing.name}" phải lớn hơn 0.`);
+        return;
+      }
+
+      itemsPayload.push({
+        ingredientId: ing.id,
+        quantity: roundQty(qtyNum),
+      });
     }
-    if (exceedsStock && !confirmOverstock) {
-      setError('Số lượng xuất đang vượt quá tồn kho hiện có. Vui lòng tích xác nhận bên dưới hoặc điều chỉnh lại số lượng.');
+
+    if (overstockItems.length > 0 && !confirmOverstock) {
+      setError(
+        'Có mặt hàng xuất vượt quá tồn kho hiện tại. Vui lòng tích xác nhận bên dưới hoặc điều chỉnh lại số lượng.'
+      );
       return;
     }
 
@@ -605,19 +1078,22 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
     setSubmitting(true);
     try {
       const tx = await onSubmitExport({
-        ingredientId: selectedIngredient.id,
-        quantity: qtyNum,
+        items: itemsPayload,
         reason: finalReason,
         occurredAt: occurredIso,
         note: note.trim(),
       });
+
       if (tx) {
+        const slipItems = getTransactionItems(tx);
         onShowToast(
           'success',
           `Đã lập phiếu xuất ${tx.code}`,
-          `${tx.ingredientName}: -${formatQuantity(tx.quantity)} ${tx.unit} · Tồn còn: ${formatQuantity(
-            tx.stockAfter
-          )} ${tx.unit}`
+          slipItems.length === 1
+            ? `${slipItems[0].ingredientName}: -${formatQuantity(slipItems[0].quantity)} ${
+                slipItems[0].unit
+              } · Tồn còn: ${formatQuantity(slipItems[0].stockAfter)} ${slipItems[0].unit}`
+            : `Đã xuất ${slipItems.length} nguyên liệu (${finalReason})`
         );
         onClose();
       }
@@ -631,8 +1107,8 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
       open={open}
       onClose={onClose}
       title="Lập phiếu Xuất kho nguyên liệu"
-      subtitle="Hệ thống tự động trừ tồn kho hiện tại ngay khi lưu phiếu xuất"
-      maxWidthClass="max-w-lg"
+      subtitle="Hỗ trợ xuất nhiều nguyên liệu cùng lúc; tồn kho sẽ trừ ngay khi lưu phiếu"
+      maxWidthClass="max-w-3xl"
     >
       {ingredients.length === 0 ? (
         <div className="py-6 text-center space-y-3">
@@ -655,36 +1131,32 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
             </div>
           )}
 
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              Chọn nguyên liệu xuất kho *
-            </label>
-            <select
-              value={ingredientId}
-              onChange={(e) => setIngredientId(e.target.value)}
-              className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-700"
-            >
-              {ingredients.map((ing) => (
-                <option key={ing.id} value={ing.id}>
-                  {ing.code} · {ing.name} (Tồn hiện có: {formatQuantity(ing.currentStock)} {ing.unit})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {/* Reason & Timestamp */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Số lượng xuất ({selectedIngredient?.unit || 'ĐVT'}) *
+                Lý do xuất *
               </label>
-              <input
-                type="number"
-                min="0.001"
-                step="any"
-                value={quantity}
-                onChange={(e) => setQuantity(e.target.value)}
-                className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
-              />
+              <select
+                value={reasonSelect}
+                onChange={(e) => setReasonSelect(e.target.value)}
+                className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-700"
+              >
+                {EXPORT_REASONS.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+              </select>
+              {reasonSelect === 'Khác' && (
+                <input
+                  type="text"
+                  value={customReason}
+                  onChange={(e) => setCustomReason(e.target.value)}
+                  placeholder="Nhập lý do xuất cụ thể..."
+                  className="mt-2 w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
+                />
+              )}
             </div>
 
             <div>
@@ -695,29 +1167,152 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
                 type="datetime-local"
                 value={occurredAtLocal}
                 onChange={(e) => setOccurredAtLocal(e.target.value)}
-                className="w-full px-3 py-2.5 text-xs font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
+                className="w-full min-h-[40px] px-3 py-2 text-xs font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
               />
             </div>
           </div>
 
-          {exceedsStock && selectedIngredient && (
+          {/* Dynamic Multi-Item Rows */}
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs font-semibold text-slate-800">
+                Danh sách nguyên liệu xuất ({rows.length}) *
+              </label>
+              <button
+                type="button"
+                disabled={rows.length >= ingredients.length}
+                onClick={handleAddRow}
+                className="min-h-[34px] inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold text-white bg-amber-700 rounded-lg hover:bg-amber-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                Thêm nguyên liệu vào phiếu
+              </button>
+            </div>
+
+            <div className="space-y-2.5 max-h-72 overflow-y-auto pr-0.5">
+              {rows.map((row, idx) => {
+                const selectedIng = ingredientMap.get(row.ingredientId);
+                const otherUsedIds = new Set(
+                  rows
+                    .filter((r) => r.key !== row.key && r.ingredientId)
+                    .map((r) => r.ingredientId)
+                );
+                const qtyNum = Math.max(0, Number(row.quantity) || 0);
+                const stockBefore = selectedIng?.currentStock ?? 0;
+                const stockAfter = roundQty(stockBefore - qtyNum);
+                const exceeds = Boolean(selectedIng && qtyNum > stockBefore);
+
+                return (
+                  <div
+                    key={row.key}
+                    className={`border rounded-lg p-3 space-y-2.5 ${
+                      exceeds
+                        ? 'bg-amber-50/40 border-amber-300'
+                        : 'bg-slate-50 border-slate-200'
+                    }`}
+                  >
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                      <div className="sm:col-span-7 min-w-0">
+                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                          Mặt hàng #{idx + 1}
+                        </label>
+                        <IngredientCombobox
+                          ingredients={ingredients}
+                          value={row.ingredientId}
+                          usedIngredientIds={otherUsedIds}
+                          onChange={(nextId) => handleSelectRowIngredient(row.key, nextId)}
+                          ariaLabel={`Chọn nguyên liệu xuất dòng ${idx + 1}`}
+                          showStock
+                        />
+                      </div>
+
+                      <div className="sm:col-span-4">
+                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                          Số lượng xuất
+                        </label>
+                        <div className="flex items-center border border-slate-200 rounded-md bg-white overflow-hidden">
+                          <input
+                            type="number"
+                            min="0.0001"
+                            step="any"
+                            value={row.quantity}
+                            onChange={(e) => handleUpdateQuantity(row.key, e.target.value)}
+                            aria-label="Số lượng xuất"
+                            className="w-full min-w-0 min-h-[38px] px-2.5 py-1.5 text-xs font-mono tabular-nums focus:outline-none"
+                          />
+                          <span className="px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 border-l border-slate-200 whitespace-nowrap">
+                            {selectedIng?.unit || 'đv'}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="sm:col-span-1 flex justify-end">
+                        <button
+                          type="button"
+                          disabled={rows.length <= 1}
+                          onClick={() => handleRemoveRow(row.key)}
+                          title="Xóa dòng nguyên liệu"
+                          aria-label="Xóa dòng nguyên liệu"
+                          className="w-full sm:w-auto min-w-[38px] min-h-[38px] flex items-center justify-center gap-1 px-2 text-red-600 bg-white border border-slate-200 rounded-md hover:bg-red-50 hover:border-red-200 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                          <span className="sm:hidden text-xs font-medium">Xóa dòng</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {selectedIng && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1.5 border-t border-slate-200/70">
+                        <span
+                          className={`font-mono font-medium tabular-nums whitespace-nowrap ${
+                            stockAfter < 0 ? 'text-red-700 font-semibold' : 'text-slate-700'
+                          }`}
+                        >
+                          Tồn: {formatQuantity(stockBefore)} → {formatQuantity(stockAfter)}{' '}
+                          {selectedIng.unit}
+                        </span>
+                        {exceeds && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 font-semibold whitespace-nowrap">
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            Vượt tồn kho!
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Overstock Warning Box */}
+          {overstockItems.length > 0 && (
             <div className="bg-amber-50 border border-amber-300 rounded-lg p-3.5 space-y-2.5">
-              <div className="flex items-start gap-2.5 text-xs text-amber-900">
+              <div className="flex items-start gap-2.5 text-xs text-amber-950">
                 <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                <div>
-                  Số lượng xuất (
-                  <span className="font-mono font-bold">
-                    {formatQuantity(qtyNum)} {selectedIngredient.unit}
-                  </span>
-                  ) vượt quá tồn kho hiện có (
-                  <span className="font-mono font-bold">
-                    {formatQuantity(stockBefore)} {selectedIngredient.unit}
-                  </span>
-                  ). Tồn kho sau khi xuất sẽ là{' '}
-                  <span className="font-mono font-bold text-red-700">
-                    {formatQuantity(stockAfter)} {selectedIngredient.unit}
-                  </span>
-                  .
+                <div className="space-y-1">
+                  <div className="font-semibold">
+                    Cảnh báo xuất vượt tồn kho ({overstockItems.length} mặt hàng):
+                  </div>
+                  <ul className="space-y-0.5 text-[11px] text-amber-900">
+                    {overstockItems.map((item, idx) => (
+                      <li key={idx}>
+                        • <span className="font-medium">{item.name}</span>: xuất{' '}
+                        <span className="font-mono font-bold">
+                          {formatQuantity(item.qty)} {item.unit}
+                        </span>{' '}
+                        / tồn{' '}
+                        <span className="font-mono font-bold">
+                          {formatQuantity(item.stockBefore)} {item.unit}
+                        </span>{' '}
+                        (tồn sau:{' '}
+                        <span className="font-mono font-bold text-red-700">
+                          {formatQuantity(item.stockAfter)} {item.unit}
+                        </span>
+                        )
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               </div>
               <label className="flex items-center gap-2 text-xs font-medium text-amber-950 cursor-pointer select-none">
@@ -727,46 +1322,24 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
                   onChange={(e) => setConfirmOverstock(e.target.checked)}
                   className="rounded border-amber-400 text-teal-700 focus:ring-teal-700"
                 />
-                <span>Tôi xác nhận xuất vượt tồn kho hiện có</span>
+                <span>Tôi xác nhận xuất vượt tồn kho hiện có cho các mặt hàng cảnh báo</span>
               </label>
             </div>
           )}
 
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">Lý do xuất *</label>
-            <select
-              value={reasonSelect}
-              onChange={(e) => setReasonSelect(e.target.value)}
-              className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-700"
-            >
-              {EXPORT_REASONS.map((r) => (
-                <option key={r} value={r}>
-                  {r}
-                </option>
-              ))}
-            </select>
-            {reasonSelect === 'Khác' && (
-              <input
-                type="text"
-                value={customReason}
-                onChange={(e) => setCustomReason(e.target.value)}
-                placeholder="Nhập lý do xuất cụ thể..."
-                className="mt-2 w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
-              />
-            )}
-          </div>
-
-          {/* Preview Strip */}
-          <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-3 grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 text-xs">
+          {/* Summary Strip */}
+          <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-3 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
             <div>
-              <div className="text-slate-500">Biến động tồn kho</div>
-              <div
-                className={`font-mono font-bold tabular-nums whitespace-nowrap mt-0.5 ${
-                  stockAfter < 0 ? 'text-red-700' : 'text-slate-900'
-                }`}
-              >
-                {formatQuantity(stockBefore)} → {formatQuantity(stockAfter)}{' '}
-                {selectedIngredient?.unit}
+              <div className="text-slate-500">Tổng số mặt hàng</div>
+              <div className="font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap mt-0.5">
+                {summary.validCount} nguyên liệu
+              </div>
+            </div>
+            <div>
+              <div className="text-slate-500">Tổng số lượng xuất</div>
+              <div className="font-mono font-bold text-amber-700 tabular-nums whitespace-nowrap mt-0.5">
+                -{formatQuantity(summary.totalQty)}
+                {summary.uniformUnit ? ` ${summary.uniformUnit}` : ''}
               </div>
             </div>
             <div className="min-w-0">
@@ -778,7 +1351,7 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">Ghi chú</label>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">Ghi chú chung</label>
             <input
               type="text"
               value={note}
@@ -798,7 +1371,7 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || rows.length === 0}
               className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-semibold text-white bg-amber-700 rounded-lg hover:bg-amber-800 disabled:opacity-60 transition-colors whitespace-nowrap"
             >
               {submitting ? 'Đang lưu phiếu...' : 'Lưu phiếu xuất kho'}
@@ -811,7 +1384,7 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
 };
 
 // ============================================================================
-// 3. SLIP DETAIL MODAL
+// 3. SLIP DETAIL MODAL (SUPPORTS MULTI-ITEM & SINGLE-ITEM SLIPS)
 // ============================================================================
 interface InventorySlipDetailModalProps {
   transaction: InventoryTransaction | null;
@@ -825,6 +1398,8 @@ export const InventorySlipDetailModal: React.FC<InventorySlipDetailModalProps> =
   if (!transaction) return null;
 
   const isImport = transaction.type === 'import';
+  const items = getTransactionItems(transaction);
+  const showPricing = isImport && transaction.source !== 'pos_auto';
 
   return (
     <Modal
@@ -832,10 +1407,10 @@ export const InventorySlipDetailModal: React.FC<InventorySlipDetailModalProps> =
       onClose={onClose}
       title={`Chi tiết ${isImport ? 'Phiếu Nhập kho' : 'Phiếu Xuất kho'} ${transaction.code}`}
       subtitle={formatDateTimeVN(transaction.occurredAt)}
-      maxWidthClass="max-w-lg"
+      maxWidthClass="max-w-2xl"
     >
       <div className="space-y-4">
-        <div className="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-lg px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-4 py-3">
           <div className="flex items-center gap-2 text-sm font-semibold">
             {isImport ? (
               <>
@@ -848,42 +1423,24 @@ export const InventorySlipDetailModal: React.FC<InventorySlipDetailModalProps> =
                 <span className="text-amber-700">Phiếu Xuất kho</span>
               </>
             )}
+            {transaction.source === 'pos_auto' && (
+              <span className="px-2 py-0.5 text-[11px] font-medium rounded bg-teal-50 text-teal-800 border border-teal-200 whitespace-nowrap">
+                {isImport ? 'Hoàn kho HĐ' : 'Tự động POS'}
+              </span>
+            )}
           </div>
-          <span className="font-mono text-xs font-semibold text-slate-600 tabular-nums">
-            {transaction.code}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="px-2 py-0.5 text-xs font-medium rounded bg-white border border-slate-200 text-slate-700 whitespace-nowrap">
+              {items.length} nguyên liệu
+            </span>
+            <span className="font-mono text-xs font-semibold text-slate-600 tabular-nums">
+              {transaction.code}
+            </span>
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 border border-slate-200 rounded-lg p-4 text-sm">
-          <div>
-            <div className="text-xs text-slate-500">Nguyên liệu</div>
-            <div className="font-semibold text-slate-900 mt-0.5">
-              <span className="font-mono text-xs text-slate-500 mr-1.5">
-                {transaction.ingredientCode}
-              </span>
-              {transaction.ingredientName}
-            </div>
-          </div>
-          <div>
-            <div className="text-xs text-slate-500">Số lượng giao dịch</div>
-            <div
-              className={`font-mono font-bold tabular-nums mt-0.5 ${
-                isImport ? 'text-emerald-700' : 'text-amber-700'
-              }`}
-            >
-              {isImport ? '+' : '-'}
-              {formatQuantity(transaction.quantity)} {transaction.unit}
-            </div>
-          </div>
-
-          <div>
-            <div className="text-xs text-slate-500">Tồn kho trước / sau phiếu</div>
-            <div className="font-mono text-xs font-semibold text-slate-800 tabular-nums mt-1">
-              {formatQuantity(transaction.stockBefore)} → {formatQuantity(transaction.stockAfter)}{' '}
-              {transaction.unit}
-            </div>
-          </div>
-
+        {/* Metadata Grid */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 border border-slate-200 rounded-lg p-4 text-sm">
           <div>
             <div className="text-xs text-slate-500">Thời gian lập phiếu</div>
             <div className="font-mono text-xs text-slate-800 tabular-nums mt-1">
@@ -891,48 +1448,36 @@ export const InventorySlipDetailModal: React.FC<InventorySlipDetailModalProps> =
             </div>
           </div>
 
-          {isImport ? (
-            <>
-              <div>
-                <div className="text-xs text-slate-500">Đơn giá nhập</div>
-                <div className="font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap mt-0.5">
-                  {formatVND(transaction.unitPrice || 0)} / {transaction.unit}
-                </div>
-              </div>
-              <div>
-                <div className="text-xs text-slate-500">Tổng thành tiền</div>
-                <div className="font-mono font-bold text-teal-700 tabular-nums whitespace-nowrap mt-0.5">
-                  {formatVND(transaction.totalAmount || 0)}
-                </div>
-              </div>
-              <div className="sm:col-span-2">
-                <div className="text-xs text-slate-500">Nguồn cung cấp</div>
-                <div className="font-medium text-slate-900 mt-0.5">
-                  {transaction.supplierName || 'Không chọn / Nhập lẻ'}
-                </div>
-              </div>
-            </>
-          ) : (
-            <div className="sm:col-span-2">
-              <div className="text-xs text-slate-500">Lý do xuất kho</div>
+          {showPricing ? (
+            <div>
+              <div className="text-xs text-slate-500">Nguồn cung cấp</div>
               <div className="font-medium text-slate-900 mt-0.5">
-                {transaction.reason || 'Xuất bếp / Pha chế'}
+                {transaction.supplierName || 'Không chọn / Nhập lẻ'}
+              </div>
+            </div>
+          ) : (
+            <div>
+              <div className="text-xs text-slate-500">
+                {isImport ? 'Lý do hoàn kho (Tự động)' : 'Lý do xuất kho'}
+              </div>
+              <div className="font-medium text-slate-900 mt-0.5">
+                {transaction.reason || (isImport ? 'Hoàn kho khi xóa hóa đơn' : 'Xuất bếp / Pha chế')}
               </div>
             </div>
           )}
 
-          <div className="sm:col-span-2 pt-3 border-t border-slate-100">
+          <div>
             <div className="text-xs text-slate-500">Người lập phiếu</div>
             {transaction.createdByName ? (
-              <div className="mt-0.5">
+              <div className="mt-0.5 text-xs">
                 <span className="font-semibold text-slate-900">{transaction.createdByName}</span>
                 {transaction.createdByRole && (
-                  <span className="ml-1.5 text-xs text-teal-700 font-medium">
+                  <span className="ml-1.5 text-teal-700 font-medium">
                     ({transaction.createdByRole === 'admin' ? 'Quản lý' : 'Nhân viên'})
                   </span>
                 )}
                 {transaction.createdByEmail && (
-                  <div className="text-xs text-slate-500 break-all">{transaction.createdByEmail}</div>
+                  <div className="text-slate-500 break-all">{transaction.createdByEmail}</div>
                 )}
               </div>
             ) : (
@@ -940,12 +1485,130 @@ export const InventorySlipDetailModal: React.FC<InventorySlipDetailModalProps> =
             )}
           </div>
 
-          {transaction.note && (
-            <div className="sm:col-span-2">
-              <div className="text-xs text-slate-500">Ghi chú</div>
-              <div className="text-slate-700 mt-0.5">{transaction.note}</div>
+          {showPricing && (
+            <div>
+              <div className="text-xs text-slate-500">Tổng giá trị phiếu</div>
+              <div className="font-mono font-bold text-teal-700 tabular-nums whitespace-nowrap mt-0.5">
+                {formatVND(transaction.totalAmount || 0)}
+              </div>
             </div>
           )}
+
+          {transaction.note && (
+            <div className="sm:col-span-2 pt-2 border-t border-slate-100">
+              <div className="text-xs text-slate-500">Ghi chú</div>
+              <div className="text-xs text-slate-700 mt-0.5">{transaction.note}</div>
+            </div>
+          )}
+        </div>
+
+        {/* Item Breakdown */}
+        <div className="border border-slate-200 rounded-lg overflow-hidden">
+          <div className="bg-slate-50 px-4 py-2.5 border-b border-slate-200 text-xs font-semibold text-slate-700">
+            Chi tiết danh sách nguyên liệu ({items.length})
+          </div>
+
+          {/* Mobile Item Cards */}
+          <div className="sm:hidden divide-y divide-slate-100">
+            {items.map((item, idx) => (
+              <div key={`${item.ingredientId}_${idx}`} className="p-3.5 space-y-1.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="font-mono text-xs text-slate-500 mr-1.5">
+                      {item.ingredientCode}
+                    </span>
+                    <span className="font-medium text-sm text-slate-900">{item.ingredientName}</span>
+                  </div>
+                  <span
+                    className={`font-mono text-xs font-bold tabular-nums whitespace-nowrap shrink-0 ${
+                      isImport ? 'text-emerald-700' : 'text-amber-700'
+                    }`}
+                  >
+                    {isImport ? '+' : '-'}
+                    {formatQuantity(item.quantity)} {item.unit}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                  <span className="font-mono tabular-nums">
+                    Tồn: {formatQuantity(item.stockBefore)} → {formatQuantity(item.stockAfter)}{' '}
+                    {item.unit}
+                  </span>
+                  {showPricing && (
+                    <span className="font-mono font-semibold text-slate-800 tabular-nums whitespace-nowrap">
+                      {formatVND(item.subtotal ?? Math.round((item.unitPrice || 0) * item.quantity))}
+                    </span>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Desktop Item Table */}
+          <div className="hidden sm:block overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead className="bg-slate-50/70 border-b border-slate-200 text-slate-500">
+                <tr>
+                  <th className="text-left font-semibold px-4 py-2.5 whitespace-nowrap">
+                    Nguyên liệu
+                  </th>
+                  <th className="text-right font-semibold px-3 py-2.5 whitespace-nowrap">
+                    Số lượng
+                  </th>
+                  <th className="text-right font-semibold px-3 py-2.5 whitespace-nowrap">
+                    Biến động tồn
+                  </th>
+                  {showPricing && (
+                    <>
+                      <th className="text-right font-semibold px-3 py-2.5 whitespace-nowrap">
+                        Đơn giá
+                      </th>
+                      <th className="text-right font-semibold px-4 py-2.5 whitespace-nowrap">
+                        Thành tiền
+                      </th>
+                    </>
+                  )}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {items.map((item, idx) => {
+                  const rowSubtotal =
+                    item.subtotal ?? Math.round((item.unitPrice || 0) * item.quantity);
+                  return (
+                    <tr key={`${item.ingredientId}_${idx}`}>
+                      <td className="px-4 py-2.5">
+                        <div className="font-medium text-slate-900">{item.ingredientName}</div>
+                        <div className="font-mono text-[11px] text-slate-500">
+                          {item.ingredientCode}
+                        </div>
+                      </td>
+                      <td
+                        className={`px-3 py-2.5 text-right font-mono font-bold tabular-nums whitespace-nowrap ${
+                          isImport ? 'text-emerald-700' : 'text-amber-700'
+                        }`}
+                      >
+                        {isImport ? '+' : '-'}
+                        {formatQuantity(item.quantity)} {item.unit}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono text-slate-600 tabular-nums whitespace-nowrap">
+                        {formatQuantity(item.stockBefore)} → {formatQuantity(item.stockAfter)}{' '}
+                        {item.unit}
+                      </td>
+                      {showPricing && (
+                        <>
+                          <td className="px-3 py-2.5 text-right font-mono text-slate-700 tabular-nums whitespace-nowrap">
+                            {formatVND(item.unitPrice || 0)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                            {formatVND(rowSubtotal)}
+                          </td>
+                        </>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
 
         <div className="flex justify-end pt-2">

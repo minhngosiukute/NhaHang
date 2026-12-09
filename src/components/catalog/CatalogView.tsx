@@ -1,19 +1,23 @@
 import React, { useMemo, useState } from 'react';
-import { BedDouble, Edit3, Plus, Search, Trash2, UtensilsCrossed } from 'lucide-react';
+import { BedDouble, Edit3, Package, Plus, Search, Trash2, UtensilsCrossed } from 'lucide-react';
 import {
+  Ingredient,
   MenuCategory,
   MenuItem,
+  MenuRecipeItem,
   MenuStatus,
   Room,
   RoomType,
 } from '../../types';
-import { formatVND } from '../../utils/format';
+import { formatVND, generateId } from '../../utils/format';
 import { ConfirmModal } from '../ui/ConfirmModal';
 import { Modal } from '../ui/Modal';
+import { IngredientCombobox } from './IngredientCombobox';
 
 interface CatalogViewProps {
   rooms: Room[];
   menu: MenuItem[];
+  ingredients: Ingredient[];
   onAddRoom: (payload: Omit<Room, 'id' | 'status'>) => void;
   onUpdateRoom: (
     roomId: string,
@@ -31,6 +35,12 @@ interface CatalogViewProps {
   ) => void;
 }
 
+interface RecipeRowDraft {
+  key: string;
+  ingredientId: string;
+  quantity: string;
+}
+
 const ROOM_TYPES: RoomType[] = ['Standard', 'Deluxe', 'VIP'];
 const MENU_CATEGORIES: MenuCategory[] = ['Khai vị', 'Món chính', 'Đồ uống', 'Tráng miệng'];
 
@@ -44,6 +54,7 @@ const ROOM_STATUS_LABELS: Record<Room['status'], string> = {
 export const CatalogView: React.FC<CatalogViewProps> = ({
   rooms,
   menu,
+  ingredients,
   onAddRoom,
   onUpdateRoom,
   onDeleteRoom,
@@ -73,6 +84,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   const [dishCategory, setDishCategory] = useState<MenuCategory>('Món chính');
   const [dishPrice, setDishPrice] = useState(100000);
   const [dishStatus, setDishStatus] = useState<MenuStatus>('available');
+  const [dishRecipeRows, setDishRecipeRows] = useState<RecipeRowDraft[]>([]);
   const [dishError, setDishError] = useState('');
 
   // Confirm delete state
@@ -81,6 +93,14 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
     id: string;
     label: string;
   } | null>(null);
+
+  const ingredientMap = useMemo(() => {
+    const map = new Map<string, Ingredient>();
+    for (const ing of ingredients) {
+      map.set(ing.id, ing);
+    }
+    return map;
+  }, [ingredients]);
 
   const filteredMenu = useMemo(() => {
     const q = menuSearch.trim().toLowerCase();
@@ -174,6 +194,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
     setDishCategory('Món chính');
     setDishPrice(100000);
     setDishStatus('available');
+    setDishRecipeRows([]);
     setDishError('');
     setMenuModalOpen(true);
   };
@@ -184,9 +205,54 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
     setDishCategory(item.category);
     setDishPrice(item.price);
     setDishStatus(item.status);
+    setDishRecipeRows(
+      (item.recipe || []).map((r) => ({
+        key: generateId('rec'),
+        ingredientId: r.ingredientId,
+        quantity: String(r.quantity),
+      }))
+    );
     setDishError('');
     setMenuModalOpen(true);
   };
+
+  const handleAddRecipeRow = () => {
+    const usedIds = new Set(dishRecipeRows.map((r) => r.ingredientId));
+    const nextAvailable = ingredients.find((ing) => !usedIds.has(ing.id));
+    if (!nextAvailable) return;
+    setDishRecipeRows((prev) => [
+      ...prev,
+      {
+        key: generateId('rec'),
+        ingredientId: nextAvailable.id,
+        quantity: '1',
+      },
+    ]);
+  };
+
+  const handleUpdateRecipeRow = (
+    key: string,
+    patch: Partial<Pick<RecipeRowDraft, 'ingredientId' | 'quantity'>>
+  ) => {
+    setDishRecipeRows((prev) =>
+      prev.map((row) => (row.key === key ? { ...row, ...patch } : row))
+    );
+  };
+
+  const handleRemoveRecipeRow = (key: string) => {
+    setDishRecipeRows((prev) => prev.filter((row) => row.key !== key));
+  };
+
+  const draftEstimatedCost = useMemo(() => {
+    return dishRecipeRows.reduce((sum, row) => {
+      const ing = ingredientMap.get(row.ingredientId);
+      const qty = Number(row.quantity);
+      if (!ing || !Number.isFinite(qty) || qty <= 0) return sum;
+      return sum + qty * ing.lastImportPrice;
+    }, 0);
+  }, [dishRecipeRows, ingredientMap]);
+
+  const draftEstimatedProfit = dishPrice - draftEstimatedCost;
 
   const handleSaveMenu = (e: React.FormEvent) => {
     e.preventDefault();
@@ -200,12 +266,39 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
       return;
     }
 
+    const recipeMap = new Map<string, number>();
+    for (const row of dishRecipeRows) {
+      if (!row.ingredientId) {
+        setDishError('Vui lòng chọn nguyên liệu cho tất cả dòng định lượng.');
+        return;
+      }
+      const qty = Number(row.quantity);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        const ingName = ingredientMap.get(row.ingredientId)?.name || 'đã chọn';
+        setDishError(`Số lượng tiêu hao cho "${ingName}" phải lớn hơn 0.`);
+        return;
+      }
+      const rounded = Math.round(qty * 10000) / 10000;
+      recipeMap.set(
+        row.ingredientId,
+        Math.round(((recipeMap.get(row.ingredientId) || 0) + rounded) * 10000) / 10000
+      );
+    }
+
+    const cleanRecipe: MenuRecipeItem[] = Array.from(recipeMap.entries()).map(
+      ([ingredientId, quantity]) => ({
+        ingredientId,
+        quantity,
+      })
+    );
+
     if (editingMenuItem) {
       onUpdateMenuItem(editingMenuItem.id, {
         name: trimmed,
         category: dishCategory,
         price: dishPrice,
         status: dishStatus,
+        ...(cleanRecipe.length > 0 ? { recipe: cleanRecipe } : {}),
       });
       onShowToast('success', `Đã cập nhật món "${trimmed}"`);
     } else {
@@ -214,6 +307,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
         category: dishCategory,
         price: dishPrice,
         status: dishStatus,
+        ...(cleanRecipe.length > 0 ? { recipe: cleanRecipe } : {}),
       });
       onShowToast('success', `Đã thêm món "${trimmed}"`, formatVND(dishPrice));
     }
@@ -437,12 +531,30 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
             ) : (
               filteredMenu.map((item) => {
                 const isAvailable = item.status === 'available';
+                const recipeItems = item.recipe || [];
+                const estimatedCost = recipeItems.reduce((sum, r) => {
+                  const ing = ingredientMap.get(r.ingredientId);
+                  return sum + r.quantity * (ing?.lastImportPrice || 0);
+                }, 0);
+
                 return (
                   <div key={item.id} className="p-4 space-y-3">
                     <div className="flex items-start justify-between gap-2.5">
                       <div className="min-w-0">
                         <div className="font-semibold text-sm text-slate-900">{item.name}</div>
                         <div className="text-xs text-slate-500 mt-0.5">{item.category}</div>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          {recipeItems.length > 0 ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-medium whitespace-nowrap">
+                              <Package className="w-3 h-3 shrink-0" />
+                              {recipeItems.length} nguyên liệu · Vốn: {formatVND(estimatedCost)}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-100 text-slate-500 border border-slate-200 text-[11px] font-medium whitespace-nowrap">
+                              Chưa định lượng
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <button
                         type="button"
@@ -521,9 +633,29 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                 ) : (
                   filteredMenu.map((item) => {
                     const isAvailable = item.status === 'available';
+                    const recipeItems = item.recipe || [];
+                    const estimatedCost = recipeItems.reduce((sum, r) => {
+                      const ing = ingredientMap.get(r.ingredientId);
+                      return sum + r.quantity * (ing?.lastImportPrice || 0);
+                    }, 0);
+
                     return (
                       <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
-                        <td className="px-5 py-3.5 font-medium text-slate-900">{item.name}</td>
+                        <td className="px-5 py-3.5">
+                          <div className="font-medium text-slate-900">{item.name}</div>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            {recipeItems.length > 0 ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-medium whitespace-nowrap">
+                                <Package className="w-3 h-3 shrink-0" />
+                                {recipeItems.length} nguyên liệu · Vốn: {formatVND(estimatedCost)}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-100 text-slate-500 border border-slate-200 text-[11px] font-medium whitespace-nowrap">
+                                Chưa định lượng
+                              </span>
+                            )}
+                          </div>
+                        </td>
                         <td className="px-4 py-3.5 text-slate-600 whitespace-nowrap">{item.category}</td>
                         <td className="px-4 py-3.5 text-right font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
                           {formatVND(item.price)}
@@ -680,7 +812,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
         open={menuModalOpen}
         onClose={() => setMenuModalOpen(false)}
         title={editingMenuItem ? 'Chỉnh sửa món ăn' : 'Thêm món mới vào thực đơn'}
-        maxWidthClass="max-w-md"
+        maxWidthClass="max-w-lg"
       >
         <form onSubmit={handleSaveMenu} className="space-y-4">
           {dishError && (
@@ -735,7 +867,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
 
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              Đơn giá (VNĐ) *
+              Đơn giá bán (VNĐ) *
             </label>
             <input
               type="number"
@@ -745,6 +877,147 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
               onChange={(e) => setDishPrice(Number(e.target.value) || 0)}
               className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
             />
+          </div>
+
+          {/* Recipe / BOM Section */}
+          <div className="pt-3 border-t border-slate-200 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-semibold text-slate-800">
+                  Định lượng nguyên liệu (Tùy chọn)
+                </div>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Tự động trừ tồn kho tương ứng cho 1 phần món khi thanh toán POS
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={
+                  ingredients.length === 0 ||
+                  dishRecipeRows.length >= ingredients.length
+                }
+                onClick={handleAddRecipeRow}
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                Thêm nguyên liệu
+              </button>
+            </div>
+
+            {ingredients.length === 0 ? (
+              <div className="bg-slate-50 border border-dashed border-slate-200 rounded-lg p-3 text-xs text-slate-500">
+                Chưa có nguyên liệu nào trong kho. Vui lòng tạo danh mục nguyên liệu ở mục{' '}
+                <span className="font-semibold text-slate-700">Kho &amp; Nguyên liệu</span> để gắn
+                định lượng.
+              </div>
+            ) : dishRecipeRows.length === 0 ? (
+              <div className="bg-slate-50 border border-dashed border-slate-200 rounded-lg p-3 text-xs text-slate-500">
+                Chưa gắn định lượng nguyên liệu cho món này. Bấm{' '}
+                <span className="font-semibold text-slate-700">+ Thêm nguyên liệu</span> nếu muốn
+                tự động trừ kho khi bán.
+              </div>
+            ) : (
+              <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
+                {dishRecipeRows.map((row) => {
+                  const selectedIng = ingredientMap.get(row.ingredientId);
+                  const otherUsedIds = new Set(
+                    dishRecipeRows
+                      .filter((r) => r.key !== row.key)
+                      .map((r) => r.ingredientId)
+                  );
+                  const rowQty = Number(row.quantity) || 0;
+                  const rowCost =
+                    selectedIng && rowQty > 0 ? rowQty * selectedIng.lastImportPrice : 0;
+
+                  return (
+                    <div
+                      key={row.key}
+                      className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 space-y-2"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                        <IngredientCombobox
+                          ingredients={ingredients}
+                          value={row.ingredientId}
+                          usedIngredientIds={otherUsedIds}
+                          onChange={(nextId) =>
+                            handleUpdateRecipeRow(row.key, { ingredientId: nextId })
+                          }
+                          ariaLabel="Chọn nguyên liệu"
+                        />
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="flex items-center border border-slate-200 rounded-md bg-white overflow-hidden">
+                            <input
+                              type="number"
+                              step="any"
+                              min="0.0001"
+                              value={row.quantity}
+                              onChange={(e) =>
+                                handleUpdateRecipeRow(row.key, { quantity: e.target.value })
+                              }
+                              aria-label="Số lượng tiêu hao cho 1 phần món"
+                              placeholder="0.25"
+                              className="w-24 min-h-[38px] px-2.5 py-1.5 text-xs font-mono tabular-nums focus:outline-none"
+                            />
+                            <span className="px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 border-l border-slate-200 whitespace-nowrap">
+                              {selectedIng?.unit || 'đv'}
+                            </span>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveRecipeRow(row.key)}
+                            aria-label="Xóa dòng nguyên liệu"
+                            className="min-w-[38px] min-h-[38px] flex items-center justify-center text-red-600 bg-white border border-slate-200 rounded-md hover:bg-red-50 hover:border-red-200 transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {selectedIng && (
+                        <div className="flex items-center justify-between text-[11px] text-slate-500 px-0.5">
+                          <span className="whitespace-nowrap">
+                            Đơn giá nhập gần nhất:{' '}
+                            <span className="font-mono tabular-nums">
+                              {formatVND(selectedIng.lastImportPrice)}/{selectedIng.unit}
+                            </span>
+                          </span>
+                          <span className="font-mono font-medium text-slate-700 tabular-nums whitespace-nowrap">
+                            Thành vốn: {formatVND(rowCost)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Estimated Cost & Expected Profit Strip */}
+            <div className="bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+              <div>
+                <div className="text-slate-500">Giá vốn ước tính (1 phần)</div>
+                <div className="font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap mt-0.5">
+                  {formatVND(draftEstimatedCost)}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500">Lợi nhuận dự kiến</div>
+                <div
+                  className={`font-mono font-bold tabular-nums whitespace-nowrap mt-0.5 ${
+                    draftEstimatedProfit >= 0 ? 'text-emerald-700' : 'text-red-700'
+                  }`}
+                >
+                  {formatVND(draftEstimatedProfit)}
+                  {dishPrice > 0 && (
+                    <span className="ml-1.5 text-[11px] font-normal text-slate-500">
+                      ({Math.round((draftEstimatedProfit / dishPrice) * 100)}%)
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
           </div>
 
           <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 sm:gap-3 pt-4 border-t border-slate-100">

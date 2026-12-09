@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Edit3, Eye, FileText, Search, Trash2 } from 'lucide-react';
-import { Invoice, InvoiceSource, PaymentMethod } from '../../types';
-import { formatDateTimeVN, formatVND } from '../../utils/format';
+import { Invoice, InvoiceDeleteResult, InvoiceSource, PaymentMethod } from '../../types';
+import { formatDateTimeVN, formatQuantity, formatVND } from '../../utils/format';
 import { ConfirmModal } from '../ui/ConfirmModal';
 import { Modal } from '../ui/Modal';
 
@@ -13,7 +13,7 @@ interface InvoicesViewProps {
     invoiceId: string,
     payload: { customerOrTable: string; paymentMethod: PaymentMethod }
   ) => Promise<void>;
-  onDeleteInvoice?: (invoiceId: string) => Promise<void>;
+  onDeleteInvoice?: (invoiceId: string) => Promise<InvoiceDeleteResult | void>;
   onShowToast?: (
     type: 'success' | 'error' | 'info' | 'warning',
     title: string,
@@ -179,8 +179,15 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
   const handleConfirmDelete = async () => {
     if (!deletingInvoice || !onDeleteInvoice) return;
     const targetCode = deletingInvoice.code;
-    await onDeleteInvoice(deletingInvoice.id);
-    onShowToast?.('info', `Đã xóa hóa đơn ${targetCode}`);
+    const res = await onDeleteInvoice(deletingInvoice.id);
+    const refunded = res && 'refundedItems' in res ? res.refundedItems : [];
+    const refundSummary =
+      refunded.length > 0
+        ? `Đã hoàn kho: ${refunded
+            .map((r) => `${r.ingredientName} (+${formatQuantity(r.quantity)} ${r.unit})`)
+            .join(', ')}`
+        : undefined;
+    onShowToast?.('info', `Đã xóa hóa đơn ${targetCode}`, refundSummary);
     setDeletingInvoice(null);
   };
 

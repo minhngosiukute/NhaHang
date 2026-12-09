@@ -13,6 +13,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import {
@@ -28,17 +29,25 @@ import {
   Ingredient,
   IngredientCategory,
   InventoryTransaction,
+  InventoryTransactionItem,
   Invoice,
+  InvoiceDeleteResult,
   MenuItem,
+  MenuRecipeItem,
   OrderItem,
   PaymentMethod,
   Room,
   RoomReservation,
   RoomRestaurantCharge,
   RoomStay,
+  StockDeductionWarning,
   Supplier,
   UserProfile,
 } from '../types';
+import type {
+  CreateExportSlipPayload,
+  CreateImportSlipPayload,
+} from '../components/inventory/InventorySlipModals';
 import {
   generateId,
   generateIngredientCode,
@@ -59,7 +68,24 @@ const EMPTY_STATE: HospitalityState = {
 };
 
 function roundQty(value: number): number {
-  return Math.round(value * 1000) / 1000;
+  return Math.round(value * 10000) / 10000;
+}
+
+function sanitizeRecipe(recipe?: MenuRecipeItem[]): MenuRecipeItem[] {
+  if (!Array.isArray(recipe) || recipe.length === 0) return [];
+  const map = new Map<string, number>();
+  for (const item of recipe.slice(0, 50)) {
+    const ingId = String(item?.ingredientId || '').trim().slice(0, 128);
+    if (!ingId || !/^[a-zA-Z0-9_-]+$/.test(ingId)) continue;
+    const qty = roundQty(Number(item?.quantity) || 0);
+    if (!Number.isFinite(qty) || qty <= 0) continue;
+    const nextQty = Math.min(100000, roundQty((map.get(ingId) || 0) + qty));
+    map.set(ingId, nextQty);
+  }
+  return Array.from(map.entries()).map(([ingredientId, quantity]) => ({
+    ingredientId,
+    quantity,
+  }));
 }
 
 function sanitizeOrderItems(items: OrderItem[]): OrderItem[] {
@@ -199,6 +225,7 @@ function buildDatasetOps(
   }
 
   for (const item of dataset.menu) {
+    const cleanRecipe = sanitizeRecipe(item.recipe);
     ops.push((batch) =>
       batch.set(doc(db, 'menu', item.id), {
         ownerId: uid,
@@ -206,6 +233,7 @@ function buildDatasetOps(
         category: item.category,
         price: Math.max(1, Number(item.price)),
         status: item.status,
+        ...(cleanRecipe.length > 0 ? { recipe: cleanRecipe } : {}),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       })
@@ -298,11 +326,14 @@ function buildDatasetOps(
         ownerId: uid,
         code: tx.code.slice(0, 32),
         type: tx.type,
+        ...(tx.source ? { source: tx.source } : {}),
+        ...(tx.invoiceId ? { invoiceId: tx.invoiceId.slice(0, 128) } : {}),
+        ...(tx.chargeId ? { chargeId: tx.chargeId.slice(0, 128) } : {}),
         ingredientId: tx.ingredientId.slice(0, 128),
         ingredientCode: tx.ingredientCode.slice(0, 32),
         ingredientName: tx.ingredientName.slice(0, 120),
         unit: tx.unit.slice(0, 30),
-        quantity: Math.max(0.001, roundQty(Number(tx.quantity) || 1)),
+        quantity: Math.max(0.0001, roundQty(Number(tx.quantity) || 1)),
         ...(typeof tx.unitPrice === 'number' ? { unitPrice: Math.max(0, Number(tx.unitPrice)) } : {}),
         ...(typeof tx.totalAmount === 'number'
           ? { totalAmount: Math.max(0, Number(tx.totalAmount)) }
@@ -539,8 +570,21 @@ export function useHospitalityStore(
     hasUserPermission(profile, 'viewDashboard') ||
     hasUserPermission(profile, 'resetData');
 
-  const canReadInventory =
+  const canReadIngredients =
     hasUserPermission(profile, 'manageInventory') ||
+    hasUserPermission(profile, 'manageCatalog') ||
+    hasUserPermission(profile, 'managePos') ||
+    hasUserPermission(profile, 'manageInvoices') ||
+    hasUserPermission(profile, 'resetData');
+
+  const canReadSuppliers =
+    hasUserPermission(profile, 'manageInventory') ||
+    hasUserPermission(profile, 'resetData');
+
+  const canReadInventoryTransactions =
+    hasUserPermission(profile, 'manageInventory') ||
+    hasUserPermission(profile, 'managePos') ||
+    hasUserPermission(profile, 'manageInvoices') ||
     hasUserPermission(profile, 'resetData');
 
   const isAdmin = profile?.role === 'admin' && isActive;
@@ -577,7 +621,7 @@ export function useHospitalityStore(
     const bootstrapAndListen = async () => {
       setLoading(true);
 
-      // Auto-seed is disabled. Perform one-time baseline cleanup/initialization so the workspace starts clean (all 12 rooms & 12 tables available, 0 transactions).
+      // Auto-seed is disabled. Perform one-time baseline cleanup/initialization so the workspace starts clean (all 12 rooms & 12 tables available, 0 transactions, no sample stock/slips/recipes).
       if (isAdmin) {
         try {
           const cleanRef = doc(db, 'workspaces', 'clean_v2');
@@ -591,39 +635,6 @@ export function useHospitalityStore(
             } else {
               await runClearTransactionDataOps();
               await setDoc(cleanRef, {
-                ownerId: uid,
-                seeded: false,
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              });
-            }
-          }
-
-          // One-time menu-matched inventory seed if ingredients & suppliers are currently empty
-          const invSeedRef = doc(db, 'workspaces', 'inventory_menu_seed_v1');
-          const invSeedSnap = await getDoc(invSeedRef);
-          if (!invSeedSnap.exists()) {
-            const [existingIngSnap, existingSupSnap, existingMenuSnap] = await Promise.all([
-              getDocs(query(collection(db, 'ingredients'), limit(1))),
-              getDocs(query(collection(db, 'suppliers'), limit(1))),
-              getDocs(query(collection(db, 'menu'), limit(150))),
-            ]);
-            if (existingIngSnap.empty && existingSupSnap.empty) {
-              const currentMenu: MenuItem[] = existingMenuSnap.docs.map((d) => {
-                const data = d.data();
-                return {
-                  id: d.id,
-                  name: String(data.name || ''),
-                  category: data.category,
-                  price: Number(data.price) || 0,
-                  status: data.status || 'available',
-                } as MenuItem;
-              });
-              const invData = createMenuMatchedInventoryData(currentMenu, 'Hệ thống mẫu');
-              const invOps = buildInventoryDatasetOps(uid, invData, 'inventory_menu_seed_v1', false);
-              await commitBatchOps(invOps);
-            } else {
-              await setDoc(invSeedRef, {
                 ownerId: uid,
                 seeded: false,
                 createdAt: serverTimestamp(),
@@ -645,9 +656,9 @@ export function useHospitalityStore(
         menu: !canReadMenu,
         invoices: !canReadInvoices,
         activities: !canReadActivities,
-        ingredients: !canReadInventory,
-        suppliers: !canReadInventory,
-        inventoryTransactions: !canReadInventory,
+        ingredients: !canReadIngredients,
+        suppliers: !canReadSuppliers,
+        inventoryTransactions: !canReadInventoryTransactions,
       };
 
       const checkAllReady = () => {
@@ -737,12 +748,14 @@ export function useHospitalityStore(
               const menu: MenuItem[] = snap.docs
                 .map((d) => {
                   const data = d.data();
+                  const cleanRecipe = sanitizeRecipe(data.recipe as MenuRecipeItem[] | undefined);
                   return {
                     id: d.id,
                     name: String(data.name),
                     category: data.category,
                     price: Number(data.price),
                     status: data.status,
+                    ...(cleanRecipe.length > 0 ? { recipe: cleanRecipe } : {}),
                   } as MenuItem;
                 })
                 .sort((a, b) => {
@@ -838,7 +851,7 @@ export function useHospitalityStore(
         setState((prev) => ({ ...prev, activities: [] }));
       }
 
-      if (canReadInventory) {
+      if (canReadIngredients) {
         unsubs.push(
           onSnapshot(
             query(collection(db, 'ingredients'), limit(300)),
@@ -868,7 +881,11 @@ export function useHospitalityStore(
             (err) => captureSnapshotError(err, 'ingredients')
           )
         );
+      } else {
+        setState((prev) => ({ ...prev, ingredients: [] }));
+      }
 
+      if (canReadSuppliers) {
         unsubs.push(
           onSnapshot(
             query(collection(db, 'suppliers'), limit(150)),
@@ -894,7 +911,11 @@ export function useHospitalityStore(
             (err) => captureSnapshotError(err, 'suppliers')
           )
         );
+      } else {
+        setState((prev) => ({ ...prev, suppliers: [] }));
+      }
 
+      if (canReadInventoryTransactions) {
         unsubs.push(
           onSnapshot(
             query(collection(db, 'inventoryTransactions'), limit(300)),
@@ -902,10 +923,33 @@ export function useHospitalityStore(
               const inventoryTransactions: InventoryTransaction[] = snap.docs
                 .map((d) => {
                   const data = d.data();
+                  const parsedItems: InventoryTransactionItem[] | undefined =
+                    Array.isArray(data.items) && data.items.length > 0
+                      ? data.items.map((raw: Record<string, unknown>) => ({
+                          ingredientId: String(raw.ingredientId || ''),
+                          ingredientCode: String(raw.ingredientCode || ''),
+                          ingredientName: String(raw.ingredientName || ''),
+                          unit: String(raw.unit || ''),
+                          quantity: Number(raw.quantity) || 0,
+                          ...(typeof raw.unitPrice === 'number'
+                            ? { unitPrice: raw.unitPrice }
+                            : {}),
+                          ...(typeof raw.subtotal === 'number'
+                            ? { subtotal: raw.subtotal }
+                            : {}),
+                          stockBefore: Number(raw.stockBefore) || 0,
+                          stockAfter: Number(raw.stockAfter) || 0,
+                        }))
+                      : undefined;
                   return {
                     id: d.id,
                     code: String(data.code),
                     type: data.type === 'export' ? 'export' : 'import',
+                    ...(data.source === 'pos_auto' || data.source === 'manual'
+                      ? { source: data.source }
+                      : {}),
+                    ...(data.invoiceId ? { invoiceId: String(data.invoiceId) } : {}),
+                    ...(data.chargeId ? { chargeId: String(data.chargeId) } : {}),
                     ingredientId: String(data.ingredientId),
                     ingredientCode: String(data.ingredientCode),
                     ingredientName: String(data.ingredientName),
@@ -917,6 +961,7 @@ export function useHospitalityStore(
                       : {}),
                     stockBefore: Number(data.stockBefore) || 0,
                     stockAfter: Number(data.stockAfter) || 0,
+                    ...(parsedItems ? { items: parsedItems } : {}),
                     ...(data.supplierId ? { supplierId: String(data.supplierId) } : {}),
                     ...(data.supplierName ? { supplierName: String(data.supplierName) } : {}),
                     ...(data.reason ? { reason: String(data.reason) } : {}),
@@ -939,12 +984,7 @@ export function useHospitalityStore(
           )
         );
       } else {
-        setState((prev) => ({
-          ...prev,
-          ingredients: [],
-          suppliers: [],
-          inventoryTransactions: [],
-        }));
+        setState((prev) => ({ ...prev, inventoryTransactions: [] }));
       }
 
       checkAllReady();
@@ -966,7 +1006,9 @@ export function useHospitalityStore(
     canReadMenu,
     canReadInvoices,
     canReadActivities,
-    canReadInventory,
+    canReadIngredients,
+    canReadSuppliers,
+    canReadInventoryTransactions,
   ]);
 
   // --- RESET SEED DATA (EXPLICIT ADMIN TEST ACTION ONLY) ---
@@ -1322,10 +1364,123 @@ export function useHospitalityStore(
     }
   };
 
+  const applyAutoPosStockDeduction = (
+    batch: WriteBatch,
+    orderItems: OrderItem[],
+    params: {
+      ownerUid: string;
+      actor: ReturnType<typeof resolveActorInfo>;
+      occurredIso: string;
+      reason: string;
+      note?: string;
+      invoiceId?: string;
+      chargeId?: string;
+    }
+  ): StockDeductionWarning[] => {
+    const neededByIngredient = new Map<string, number>();
+
+    for (const orderItem of orderItems) {
+      const menuItem = state.menu.find((m) => m.id === orderItem.menuItemId);
+      if (!menuItem?.recipe || menuItem.recipe.length === 0) continue;
+      for (const rec of menuItem.recipe) {
+        const consumed = roundQty(rec.quantity * orderItem.quantity);
+        if (consumed <= 0) continue;
+        neededByIngredient.set(
+          rec.ingredientId,
+          roundQty((neededByIngredient.get(rec.ingredientId) || 0) + consumed)
+        );
+      }
+    }
+
+    if (neededByIngredient.size === 0) return [];
+
+    const warnings: StockDeductionWarning[] = [];
+    const validActorUid = /^[a-zA-Z0-9_-]+$/.test(params.actor.uid)
+      ? params.actor.uid
+      : undefined;
+    const occurredDate = new Date(params.occurredIso);
+    let slipOffset = 0;
+
+    for (const [ingredientId, qty] of neededByIngredient.entries()) {
+      const ing = state.ingredients.find((i) => i.id === ingredientId);
+      if (!ing) continue;
+
+      const stockBefore = roundQty(ing.currentStock);
+      const stockAfter = roundQty(stockBefore - qty);
+      const txId = generateId('invtx');
+      const slipCode = generateInventorySlipCode(
+        'export',
+        state.inventoryTransactions.length + slipOffset,
+        occurredDate
+      );
+      slipOffset += 1;
+
+      batch.update(doc(db, 'ingredients', ing.id), {
+        currentStock: stockAfter,
+        updatedAt: serverTimestamp(),
+      });
+
+      batch.set(doc(db, 'inventoryTransactions', txId), {
+        ownerId: params.ownerUid,
+        code: slipCode,
+        type: 'export',
+        source: 'pos_auto',
+        ...(params.invoiceId ? { invoiceId: params.invoiceId.slice(0, 128) } : {}),
+        ...(params.chargeId ? { chargeId: params.chargeId.slice(0, 128) } : {}),
+        ingredientId: ing.id,
+        ingredientCode: ing.code.slice(0, 32),
+        ingredientName: ing.name.slice(0, 120),
+        unit: ing.unit.slice(0, 30),
+        quantity: Math.max(0.0001, qty),
+        stockBefore,
+        stockAfter,
+        reason: params.reason.slice(0, 120),
+        occurredAt: params.occurredIso.slice(0, 40),
+        ...(params.note ? { note: params.note.slice(0, 300) } : {}),
+        ...(validActorUid ? { createdByUid: validActorUid } : {}),
+        createdByName: params.actor.name,
+        ...(params.actor.email ? { createdByEmail: params.actor.email } : {}),
+        createdByRole: params.actor.role,
+        createdAt: serverTimestamp(),
+      });
+
+      if (stockAfter < 0) {
+        warnings.push({
+          ingredientId: ing.id,
+          ingredientName: ing.name,
+          unit: ing.unit,
+          stockAfter,
+          minStock: ing.minStock,
+          status: 'negative',
+        });
+      } else if (stockAfter === 0) {
+        warnings.push({
+          ingredientId: ing.id,
+          ingredientName: ing.name,
+          unit: ing.unit,
+          stockAfter,
+          minStock: ing.minStock,
+          status: 'empty',
+        });
+      } else if (stockAfter <= ing.minStock) {
+        warnings.push({
+          ingredientId: ing.id,
+          ingredientName: ing.name,
+          unit: ing.unit,
+          stockAfter,
+          minStock: ing.minStock,
+          status: 'low',
+        });
+      }
+    }
+
+    return warnings;
+  };
+
   const payTableAtDesk = async (
     tableId: string,
     paymentMethod: PaymentMethod
-  ): Promise<Invoice | null> => {
+  ): Promise<{ invoice: Invoice; stockWarnings: StockDeductionWarning[] } | null> => {
     if (!uid) return null;
     const table = state.tables.find((t) => t.id === tableId);
     if (!table || table.items.length === 0) return null;
@@ -1397,20 +1552,37 @@ export function useHospitalityStore(
       createdAt: serverTimestamp(),
     });
 
+    const dishNamesSummary = cleanItems
+      .map((i) => `${i.name} x${i.quantity}`)
+      .join(', ')
+      .slice(0, 260);
+    const stockWarnings = applyAutoPosStockDeduction(batch, cleanItems, {
+      ownerUid: uid,
+      actor,
+      occurredIso: nowIso,
+      reason: `Xuất tự động theo hóa đơn ${invoice.code} / ${table.name}`,
+      note: dishNamesSummary ? `Bán tại bàn: ${dishNamesSummary}` : undefined,
+      invoiceId: invId,
+    });
+
     try {
       await batch.commit();
-      return invoice;
+      return { invoice, stockWarnings };
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'invoices');
+      return null;
     }
   };
 
-  const chargeTableToRoom = async (tableId: string, roomId: string) => {
-    if (!uid) return;
+  const chargeTableToRoom = async (
+    tableId: string,
+    roomId: string
+  ): Promise<{ stockWarnings: StockDeductionWarning[] } | null> => {
+    if (!uid) return null;
     const table = state.tables.find((t) => t.id === tableId);
     const room = state.rooms.find((r) => r.id === roomId);
     if (!table || table.items.length === 0 || !room || room.status !== 'occupied' || !room.stay) {
-      return;
+      return null;
     }
 
     const nowIso = new Date().toISOString();
@@ -1430,6 +1602,7 @@ export function useHospitalityStore(
       charges: [...room.stay.charges, newCharge],
     });
 
+    const actor = resolveActorInfo(profile, uid);
     const actId = generateId('act');
     const batch = writeBatch(db);
     batch.update(doc(db, 'rooms', roomId), {
@@ -1455,10 +1628,25 @@ export function useHospitalityStore(
       createdAt: serverTimestamp(),
     });
 
+    const dishNamesSummary = cleanItems
+      .map((i) => `${i.name} x${i.quantity}`)
+      .join(', ')
+      .slice(0, 260);
+    const stockWarnings = applyAutoPosStockDeduction(batch, cleanItems, {
+      ownerUid: uid,
+      actor,
+      occurredIso: nowIso,
+      reason: `Xuất tự động theo hóa đơn Phòng ${room.number} / ${table.name}`,
+      note: dishNamesSummary ? `Ghi nợ phòng ${room.number}: ${dishNamesSummary}` : undefined,
+      chargeId: newCharge.id,
+    });
+
     try {
       await batch.commit();
+      return { stockWarnings };
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `rooms/${roomId}`);
+      return null;
     }
   };
 
@@ -1481,12 +1669,132 @@ export function useHospitalityStore(
     }
   };
 
-  const deleteInvoice = async (invoiceId: string) => {
-    if (!uid) return;
+  const deleteInvoice = async (invoiceId: string): Promise<InvoiceDeleteResult> => {
+    if (!uid) return { refundedItems: [] };
+
+    const targetInvoice = state.invoices.find((inv) => inv.id === invoiceId);
+    const actor = resolveActorInfo(profile, uid);
+    const validActorUid = /^[a-zA-Z0-9_-]+$/.test(actor.uid) ? actor.uid : undefined;
+
     try {
-      await deleteDoc(doc(db, 'invoices', invoiceId));
+      // Find all auto-deducted inventory slips linked to this invoice (or its room restaurant charges)
+      const txDocsMap = new Map<string, Record<string, unknown>>();
+      const directSnap = await getDocs(
+        query(collection(db, 'inventoryTransactions'), where('invoiceId', '==', invoiceId), limit(200))
+      );
+      directSnap.docs.forEach((d) => txDocsMap.set(d.id, d.data()));
+
+      const chargeIds =
+        targetInvoice?.details?.chargedTables?.map((c) => c.id).filter(Boolean) || [];
+      if (chargeIds.length > 0) {
+        const chargeSnap = await getDocs(
+          query(
+            collection(db, 'inventoryTransactions'),
+            where('chargeId', 'in', chargeIds.slice(0, 30)),
+            limit(200)
+          )
+        );
+        chargeSnap.docs.forEach((d) => txDocsMap.set(d.id, d.data()));
+      }
+
+      const alreadyRefundedIngredientIds = new Set<string>();
+      const refundByIngredient = new Map<string, number>();
+
+      for (const txData of txDocsMap.values()) {
+        if (txData.source !== 'pos_auto') continue;
+        const ingId = String(txData.ingredientId || '');
+        if (!ingId) continue;
+        if (txData.type === 'import' && txData.invoiceId === invoiceId) {
+          alreadyRefundedIngredientIds.add(ingId);
+        } else if (txData.type === 'export') {
+          const qty = roundQty(Number(txData.quantity) || 0);
+          if (qty > 0) {
+            refundByIngredient.set(ingId, roundQty((refundByIngredient.get(ingId) || 0) + qty));
+          }
+        }
+      }
+
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'invoices', invoiceId));
+
+      const refundedItems: InvoiceDeleteResult['refundedItems'] = [];
+      const nowIso = new Date().toISOString();
+      const nowDate = new Date(nowIso);
+      let slipOffset = 0;
+
+      const ingEntries = Array.from(refundByIngredient.entries()).filter(
+        ([ingId]) => !alreadyRefundedIngredientIds.has(ingId)
+      );
+
+      if (ingEntries.length > 0) {
+        const ingSnaps = await Promise.all(
+          ingEntries.map(([ingId]) => getDoc(doc(db, 'ingredients', ingId)))
+        );
+
+        ingEntries.forEach(([ingId, refundQty], idx) => {
+          const ingSnap = ingSnaps[idx];
+          if (!ingSnap.exists()) return;
+          const ingData = ingSnap.data();
+          const stockBefore = roundQty(Number(ingData.currentStock) || 0);
+          const stockAfter = roundQty(stockBefore + refundQty);
+          const ingCode = String(ingData.code || 'NL');
+          const ingName = String(ingData.name || 'Nguyên liệu');
+          const ingUnit = String(ingData.unit || 'đơn vị');
+
+          const txId = generateId('invtx');
+          const slipCode = generateInventorySlipCode(
+            'import',
+            state.inventoryTransactions.length + slipOffset,
+            nowDate
+          );
+          slipOffset += 1;
+
+          batch.update(doc(db, 'ingredients', ingId), {
+            currentStock: stockAfter,
+            updatedAt: serverTimestamp(),
+          });
+
+          batch.set(doc(db, 'inventoryTransactions', txId), {
+            ownerId: uid,
+            code: slipCode,
+            type: 'import',
+            source: 'pos_auto',
+            invoiceId: invoiceId.slice(0, 128),
+            ingredientId: ingId.slice(0, 128),
+            ingredientCode: ingCode.slice(0, 32),
+            ingredientName: ingName.slice(0, 120),
+            unit: ingUnit.slice(0, 30),
+            quantity: Math.max(0.0001, refundQty),
+            stockBefore,
+            stockAfter,
+            reason: `Hoàn kho khi xóa hóa đơn ${targetInvoice?.code || invoiceId}`.slice(0, 120),
+            occurredAt: nowIso.slice(0, 40),
+            note: `Tự động hoàn trả nguyên liệu do xóa hóa đơn ${
+              targetInvoice?.code || invoiceId
+            }${targetInvoice?.customerOrTable ? ` (${targetInvoice.customerOrTable})` : ''}`.slice(
+              0,
+              300
+            ),
+            ...(validActorUid ? { createdByUid: validActorUid } : {}),
+            createdByName: actor.name,
+            ...(actor.email ? { createdByEmail: actor.email } : {}),
+            createdByRole: actor.role,
+            createdAt: serverTimestamp(),
+          });
+
+          refundedItems.push({
+            ingredientName: ingName,
+            quantity: refundQty,
+            unit: ingUnit,
+          });
+        });
+      }
+
+      await batch.commit();
+      return { refundedItems };
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `invoices/${invoiceId}`);
+      return { refundedItems: [] };
     }
   };
 
@@ -1541,6 +1849,7 @@ export function useHospitalityStore(
   const addMenuItem = async (payload: Omit<MenuItem, 'id'>) => {
     if (!uid) return;
     const menuId = generateId('m');
+    const cleanRecipe = sanitizeRecipe(payload.recipe);
     try {
       await setDoc(doc(db, 'menu', menuId), {
         ownerId: uid,
@@ -1548,6 +1857,7 @@ export function useHospitalityStore(
         category: payload.category,
         price: Math.max(1, Number(payload.price) || 0),
         status: payload.status,
+        ...(cleanRecipe.length > 0 ? { recipe: cleanRecipe } : {}),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -1558,12 +1868,19 @@ export function useHospitalityStore(
 
   const updateMenuItem = async (itemId: string, payload: Omit<MenuItem, 'id'>) => {
     if (!uid) return;
+    const existing = state.menu.find((m) => m.id === itemId);
+    const cleanRecipe = sanitizeRecipe(payload.recipe);
     try {
       await updateDoc(doc(db, 'menu', itemId), {
         name: payload.name.trim().slice(0, 120),
         category: payload.category,
         price: Math.max(1, Number(payload.price) || 0),
         status: payload.status,
+        ...(cleanRecipe.length > 0
+          ? { recipe: cleanRecipe }
+          : existing?.recipe
+            ? { recipe: deleteField() }
+            : {}),
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
@@ -1604,31 +1921,52 @@ export function useHospitalityStore(
     minStock: number;
     lastImportPrice: number;
     defaultSupplierId?: string;
-  }) => {
-    if (!uid) return;
+  }): Promise<Ingredient | null> => {
+    if (!uid) return null;
     const ingredientId = generateId('ing');
     const code = (payload.code.trim() || generateIngredientCode(state.ingredients.length)).slice(
       0,
       32
     );
+    const name = payload.name.trim().slice(0, 120);
+    const unit = payload.unit.trim().slice(0, 30);
+    if (!name || !unit) return null;
+
+    const currentStock = roundQty(Number(payload.currentStock) || 0);
+    const minStock = Math.max(0, roundQty(Number(payload.minStock) || 0));
+    const lastImportPrice = Math.max(0, Math.round(Number(payload.lastImportPrice) || 0));
+    const defaultSupplierId = payload.defaultSupplierId?.trim().slice(0, 128) || '';
+
+    const newIngredient: Ingredient = {
+      id: ingredientId,
+      code,
+      name,
+      category: payload.category,
+      unit,
+      currentStock,
+      minStock,
+      lastImportPrice,
+      ...(defaultSupplierId ? { defaultSupplierId } : {}),
+    };
+
     try {
       await setDoc(doc(db, 'ingredients', ingredientId), {
         ownerId: uid,
         code,
-        name: payload.name.trim().slice(0, 120),
+        name,
         category: payload.category,
-        unit: payload.unit.trim().slice(0, 30),
-        currentStock: roundQty(Number(payload.currentStock) || 0),
-        minStock: Math.max(0, roundQty(Number(payload.minStock) || 0)),
-        lastImportPrice: Math.max(0, Number(payload.lastImportPrice) || 0),
-        ...(payload.defaultSupplierId?.trim()
-          ? { defaultSupplierId: payload.defaultSupplierId.trim().slice(0, 128) }
-          : {}),
+        unit,
+        currentStock,
+        minStock,
+        lastImportPrice,
+        ...(defaultSupplierId ? { defaultSupplierId } : {}),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      return newIngredient;
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `ingredients/${ingredientId}`);
+      return null;
     }
   };
 
@@ -1755,105 +2093,122 @@ export function useHospitalityStore(
     }
   };
 
-  const createInventoryImport = async (payload: {
-    ingredientId?: string;
-    newIngredient?: {
-      code: string;
-      name: string;
-      category: IngredientCategory;
-      unit: string;
-      minStock: number;
-    };
-    supplierId?: string;
-    quantity: number;
-    unitPrice: number;
-    occurredAt: string;
-    note?: string;
-  }): Promise<InventoryTransaction | null> => {
-    if (!uid) return null;
+  const createInventoryImport = async (
+    payload: CreateImportSlipPayload
+  ): Promise<InventoryTransaction | null> => {
+    if (!uid || !Array.isArray(payload.items) || payload.items.length === 0) return null;
 
-    const qty = Math.max(0.001, roundQty(Number(payload.quantity) || 0));
-    const unitPrice = Math.max(0, Math.round(Number(payload.unitPrice) || 0));
-    const totalAmount = Math.round(qty * unitPrice);
+    // Merge duplicate ingredient rows safely so each Firestore ingredient doc is updated once
+    const mergedMap = new Map<
+      string,
+      { ingredient: Ingredient; totalQty: number; totalSubtotal: number; lastUnitPrice: number }
+    >();
+
+    for (const rawItem of payload.items.slice(0, 50)) {
+      const existing = state.ingredients.find((i) => i.id === rawItem.ingredientId);
+      if (!existing) continue;
+      const qty = roundQty(Number(rawItem.quantity) || 0);
+      if (!Number.isFinite(qty) || qty <= 0) continue;
+      const unitPrice = Math.max(0, Math.round(Number(rawItem.unitPrice) || 0));
+      const subtotal = Math.round(qty * unitPrice);
+
+      const prev = mergedMap.get(existing.id);
+      if (prev) {
+        mergedMap.set(existing.id, {
+          ingredient: existing,
+          totalQty: roundQty(prev.totalQty + qty),
+          totalSubtotal: prev.totalSubtotal + subtotal,
+          lastUnitPrice: unitPrice,
+        });
+      } else {
+        mergedMap.set(existing.id, {
+          ingredient: existing,
+          totalQty: qty,
+          totalSubtotal: subtotal,
+          lastUnitPrice: unitPrice,
+        });
+      }
+    }
+
+    if (mergedMap.size === 0) return null;
+
     const supplier = payload.supplierId
       ? state.suppliers.find((s) => s.id === payload.supplierId)
       : undefined;
 
     const actor = resolveActorInfo(profile, uid);
     const validActorUid = /^[a-zA-Z0-9_-]+$/.test(actor.uid) ? actor.uid : undefined;
-    const occurredIso = payload.occurredAt || new Date().toISOString();
+    const occurredIso = (payload.occurredAt || new Date().toISOString()).slice(0, 40);
     const txId = generateId('invtx');
     const slipCode = generateInventorySlipCode(
       'import',
       state.inventoryTransactions.length,
       new Date(occurredIso)
-    );
-
-    let targetId = payload.ingredientId || '';
-    let targetCode = '';
-    let targetName = '';
-    let targetUnit = '';
-    let stockBefore = 0;
-    let stockAfter = qty;
+    ).slice(0, 32);
 
     const batch = writeBatch(db);
+    const builtItems: InventoryTransactionItem[] = [];
 
-    if (payload.newIngredient) {
-      targetId = generateId('ing');
-      targetCode = (
-        payload.newIngredient.code.trim() || generateIngredientCode(state.ingredients.length)
-      ).slice(0, 32);
-      targetName = payload.newIngredient.name.trim().slice(0, 120);
-      targetUnit = payload.newIngredient.unit.trim().slice(0, 30);
-      stockBefore = 0;
-      stockAfter = qty;
+    for (const entry of mergedMap.values()) {
+      const { ingredient: ing, totalQty, totalSubtotal, lastUnitPrice } = entry;
+      const stockBefore = ing.currentStock;
+      const stockAfter = roundQty(stockBefore + totalQty);
+      const effectiveUnitPrice =
+        totalQty > 0 ? Math.max(0, Math.round(totalSubtotal / totalQty)) : lastUnitPrice;
 
-      batch.set(doc(db, 'ingredients', targetId), {
-        ownerId: uid,
-        code: targetCode,
-        name: targetName,
-        category: payload.newIngredient.category,
-        unit: targetUnit,
-        currentStock: stockAfter,
-        minStock: Math.max(0, roundQty(Number(payload.newIngredient.minStock) || 0)),
-        lastImportPrice: unitPrice,
-        ...(supplier ? { defaultSupplierId: supplier.id } : {}),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      builtItems.push({
+        ingredientId: ing.id,
+        ingredientCode: ing.code.slice(0, 32),
+        ingredientName: ing.name.slice(0, 120),
+        unit: ing.unit.slice(0, 30),
+        quantity: totalQty,
+        unitPrice: effectiveUnitPrice,
+        subtotal: totalSubtotal,
+        stockBefore,
+        stockAfter,
       });
-    } else {
-      const existing = state.ingredients.find((i) => i.id === targetId);
-      if (!existing) return null;
-      targetCode = existing.code;
-      targetName = existing.name;
-      targetUnit = existing.unit;
-      stockBefore = existing.currentStock;
-      stockAfter = roundQty(stockBefore + qty);
 
-      batch.update(doc(db, 'ingredients', existing.id), {
+      batch.update(doc(db, 'ingredients', ing.id), {
         currentStock: stockAfter,
-        lastImportPrice: unitPrice,
-        ...(!existing.defaultSupplierId && supplier ? { defaultSupplierId: supplier.id } : {}),
+        lastImportPrice: lastUnitPrice,
+        ...(!ing.defaultSupplierId && supplier ? { defaultSupplierId: supplier.id } : {}),
         updatedAt: serverTimestamp(),
       });
     }
 
+    const isSingle = builtItems.length === 1;
+    const first = builtItems[0];
+    const totalAmount = builtItems.reduce((sum, item) => sum + (item.subtotal || 0), 0);
+    const totalQuantity = roundQty(builtItems.reduce((sum, item) => sum + item.quantity, 0));
+    const summaryCode = (isSingle ? first.ingredientCode : `${builtItems.length} mặt hàng`).slice(
+      0,
+      32
+    );
+    const summaryName = (
+      isSingle ? first.ingredientName : `${first.ingredientName} (+${builtItems.length - 1} khác)`
+    ).slice(0, 120);
+    const summaryUnit = (isSingle ? first.unit : 'mặt hàng').slice(0, 30);
     const cleanNote = payload.note?.trim().slice(0, 300) || '';
+
     const txObj: InventoryTransaction = {
       id: txId,
       code: slipCode,
       type: 'import',
-      ingredientId: targetId,
-      ingredientCode: targetCode,
-      ingredientName: targetName,
-      unit: targetUnit,
-      quantity: qty,
-      unitPrice,
+      source: 'manual',
+      ingredientId: first.ingredientId,
+      ingredientCode: summaryCode,
+      ingredientName: summaryName,
+      unit: summaryUnit,
+      quantity: isSingle ? first.quantity : totalQuantity,
+      ...(isSingle && typeof first.unitPrice === 'number' ? { unitPrice: first.unitPrice } : {}),
       totalAmount,
-      stockBefore,
-      stockAfter,
-      ...(supplier ? { supplierId: supplier.id, supplierName: supplier.name } : {}),
-      occurredAt: occurredIso.slice(0, 40),
+      stockBefore: first.stockBefore,
+      stockAfter: first.stockAfter,
+      items: builtItems,
+      ...(supplier
+        ? { supplierId: supplier.id, supplierName: supplier.name.slice(0, 120) }
+        : {}),
+      occurredAt: occurredIso,
       ...(cleanNote ? { note: cleanNote } : {}),
       ...(validActorUid ? { createdByUid: validActorUid } : {}),
       createdByName: actor.name,
@@ -1865,15 +2220,17 @@ export function useHospitalityStore(
       ownerId: uid,
       code: txObj.code,
       type: 'import',
+      source: 'manual',
       ingredientId: txObj.ingredientId,
       ingredientCode: txObj.ingredientCode,
       ingredientName: txObj.ingredientName,
       unit: txObj.unit,
       quantity: txObj.quantity,
-      unitPrice,
+      ...(typeof txObj.unitPrice === 'number' ? { unitPrice: txObj.unitPrice } : {}),
       totalAmount,
-      stockBefore,
-      stockAfter,
+      stockBefore: txObj.stockBefore,
+      stockAfter: txObj.stockAfter,
+      items: builtItems,
       ...(supplier
         ? { supplierId: supplier.id, supplierName: supplier.name.slice(0, 120) }
         : {}),
@@ -1895,46 +2252,98 @@ export function useHospitalityStore(
     }
   };
 
-  const createInventoryExport = async (payload: {
-    ingredientId: string;
-    quantity: number;
-    reason: string;
-    occurredAt: string;
-    note?: string;
-  }): Promise<InventoryTransaction | null> => {
-    if (!uid) return null;
-    const existing = state.ingredients.find((i) => i.id === payload.ingredientId);
-    if (!existing) return null;
+  const createInventoryExport = async (
+    payload: CreateExportSlipPayload
+  ): Promise<InventoryTransaction | null> => {
+    if (!uid || !Array.isArray(payload.items) || payload.items.length === 0) return null;
 
-    const qty = Math.max(0.001, roundQty(Number(payload.quantity) || 0));
-    const stockBefore = existing.currentStock;
-    const stockAfter = roundQty(stockBefore - qty);
-    const occurredIso = payload.occurredAt || new Date().toISOString();
+    const mergedMap = new Map<string, { ingredient: Ingredient; totalQty: number }>();
+    for (const rawItem of payload.items.slice(0, 50)) {
+      const existing = state.ingredients.find((i) => i.id === rawItem.ingredientId);
+      if (!existing) continue;
+      const qty = roundQty(Number(rawItem.quantity) || 0);
+      if (!Number.isFinite(qty) || qty <= 0) continue;
+
+      const prev = mergedMap.get(existing.id);
+      if (prev) {
+        mergedMap.set(existing.id, {
+          ingredient: existing,
+          totalQty: roundQty(prev.totalQty + qty),
+        });
+      } else {
+        mergedMap.set(existing.id, {
+          ingredient: existing,
+          totalQty: qty,
+        });
+      }
+    }
+
+    if (mergedMap.size === 0) return null;
+
+    const occurredIso = (payload.occurredAt || new Date().toISOString()).slice(0, 40);
     const txId = generateId('invtx');
     const slipCode = generateInventorySlipCode(
       'export',
       state.inventoryTransactions.length,
       new Date(occurredIso)
-    );
+    ).slice(0, 32);
 
     const actor = resolveActorInfo(profile, uid);
     const validActorUid = /^[a-zA-Z0-9_-]+$/.test(actor.uid) ? actor.uid : undefined;
     const cleanReason = payload.reason.trim().slice(0, 120) || 'Xuất bếp / Pha chế';
     const cleanNote = payload.note?.trim().slice(0, 300) || '';
 
+    const batch = writeBatch(db);
+    const builtItems: InventoryTransactionItem[] = [];
+
+    for (const entry of mergedMap.values()) {
+      const { ingredient: ing, totalQty } = entry;
+      const stockBefore = ing.currentStock;
+      const stockAfter = roundQty(stockBefore - totalQty);
+
+      builtItems.push({
+        ingredientId: ing.id,
+        ingredientCode: ing.code.slice(0, 32),
+        ingredientName: ing.name.slice(0, 120),
+        unit: ing.unit.slice(0, 30),
+        quantity: totalQty,
+        stockBefore,
+        stockAfter,
+      });
+
+      batch.update(doc(db, 'ingredients', ing.id), {
+        currentStock: stockAfter,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const isSingle = builtItems.length === 1;
+    const first = builtItems[0];
+    const totalQuantity = roundQty(builtItems.reduce((sum, item) => sum + item.quantity, 0));
+    const summaryCode = (isSingle ? first.ingredientCode : `${builtItems.length} mặt hàng`).slice(
+      0,
+      32
+    );
+    const summaryName = (
+      isSingle ? first.ingredientName : `${first.ingredientName} (+${builtItems.length - 1} khác)`
+    ).slice(0, 120);
+    const summaryUnit = (isSingle ? first.unit : 'mặt hàng').slice(0, 30);
+
     const txObj: InventoryTransaction = {
       id: txId,
       code: slipCode,
       type: 'export',
-      ingredientId: existing.id,
-      ingredientCode: existing.code,
-      ingredientName: existing.name,
-      unit: existing.unit,
-      quantity: qty,
-      stockBefore,
-      stockAfter,
+      source: 'manual',
+      ingredientId: first.ingredientId,
+      ingredientCode: summaryCode,
+      ingredientName: summaryName,
+      unit: summaryUnit,
+      quantity: isSingle ? first.quantity : totalQuantity,
+      stockBefore: first.stockBefore,
+      stockAfter: first.stockAfter,
+      items: builtItems,
       reason: cleanReason,
-      occurredAt: occurredIso.slice(0, 40),
+      occurredAt: occurredIso,
       ...(cleanNote ? { note: cleanNote } : {}),
       ...(validActorUid ? { createdByUid: validActorUid } : {}),
       createdByName: actor.name,
@@ -1942,22 +2351,19 @@ export function useHospitalityStore(
       createdByRole: actor.role,
     };
 
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'ingredients', existing.id), {
-      currentStock: stockAfter,
-      updatedAt: serverTimestamp(),
-    });
     batch.set(doc(db, 'inventoryTransactions', txId), {
       ownerId: uid,
       code: txObj.code,
       type: 'export',
+      source: 'manual',
       ingredientId: txObj.ingredientId,
       ingredientCode: txObj.ingredientCode,
       ingredientName: txObj.ingredientName,
       unit: txObj.unit,
       quantity: txObj.quantity,
-      stockBefore,
-      stockAfter,
+      stockBefore: txObj.stockBefore,
+      stockAfter: txObj.stockAfter,
+      items: builtItems,
       reason: cleanReason,
       occurredAt: txObj.occurredAt,
       ...(cleanNote ? { note: cleanNote } : {}),

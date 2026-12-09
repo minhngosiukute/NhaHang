@@ -33,7 +33,10 @@ import { ConfirmModal } from '../ui/ConfirmModal';
 import { Modal } from '../ui/Modal';
 import {
   COMMON_UNITS,
+  CreateExportSlipPayload,
+  CreateImportSlipPayload,
   ExportSlipModal,
+  getTransactionItems,
   ImportSlipModal,
   INGREDIENT_CATEGORIES,
   InventorySlipDetailModal,
@@ -53,7 +56,7 @@ interface InventoryViewProps {
     minStock: number;
     lastImportPrice: number;
     defaultSupplierId?: string;
-  }) => Promise<void>;
+  }) => Promise<Ingredient | null>;
   onUpdateIngredient: (
     ingredientId: string,
     payload: {
@@ -70,28 +73,8 @@ interface InventoryViewProps {
   onAddSupplier: (payload: Omit<Supplier, 'id'>) => Promise<void>;
   onUpdateSupplier: (supplierId: string, payload: Omit<Supplier, 'id'>) => Promise<void>;
   onDeleteSupplier: (supplierId: string) => Promise<void>;
-  onCreateImport: (payload: {
-    ingredientId?: string;
-    newIngredient?: {
-      code: string;
-      name: string;
-      category: IngredientCategory;
-      unit: string;
-      minStock: number;
-    };
-    supplierId?: string;
-    quantity: number;
-    unitPrice: number;
-    occurredAt: string;
-    note?: string;
-  }) => Promise<InventoryTransaction | null>;
-  onCreateExport: (payload: {
-    ingredientId: string;
-    quantity: number;
-    reason: string;
-    occurredAt: string;
-    note?: string;
-  }) => Promise<InventoryTransaction | null>;
+  onCreateImport: (payload: CreateImportSlipPayload) => Promise<InventoryTransaction | null>;
+  onCreateExport: (payload: CreateExportSlipPayload) => Promise<InventoryTransaction | null>;
   onSeedInventoryFromMenu?: () => Promise<void>;
   onShowToast: (
     type: 'success' | 'error' | 'info' | 'warning',
@@ -233,7 +216,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     const q = txSearch.trim().toLowerCase();
     return transactions.filter((tx) => {
       if (txTypeFilter !== 'all' && tx.type !== txTypeFilter) return false;
-      if (txIngredientFilter !== 'all' && tx.ingredientId !== txIngredientFilter) return false;
+      const items = getTransactionItems(tx);
+
+      if (
+        txIngredientFilter !== 'all' &&
+        tx.ingredientId !== txIngredientFilter &&
+        !items.some((item) => item.ingredientId === txIngredientFilter)
+      ) {
+        return false;
+      }
 
       if (txStartDate || txEndDate) {
         const txDateKey = getDateKey(new Date(tx.occurredAt));
@@ -245,7 +236,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         const matchCode = tx.code.toLowerCase().includes(q);
         const matchIng =
           tx.ingredientName.toLowerCase().includes(q) ||
-          tx.ingredientCode.toLowerCase().includes(q);
+          tx.ingredientCode.toLowerCase().includes(q) ||
+          items.some(
+            (item) =>
+              item.ingredientName.toLowerCase().includes(q) ||
+              item.ingredientCode.toLowerCase().includes(q)
+          );
         const matchSup = tx.supplierName?.toLowerCase().includes(q);
         const matchReason = tx.reason?.toLowerCase().includes(q);
         const matchCreator =
@@ -1168,6 +1164,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               ) : (
                 filteredTransactions.map((tx) => {
                   const isImport = tx.type === 'import';
+                  const items = getTransactionItems(tx);
+                  const isMulti = items.length > 1;
                   return (
                     <div
                       key={tx.id}
@@ -1175,7 +1173,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       className="p-4 space-y-2.5 hover:bg-slate-50/80 transition-colors cursor-pointer"
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-mono text-xs font-bold text-slate-900 tabular-nums whitespace-nowrap">
                               {tx.code}
@@ -1191,39 +1189,87 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                 Xuất kho
                               </span>
                             )}
+                            {tx.source === 'pos_auto' && (
+                              <span className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-teal-50 text-teal-800 border border-teal-200 whitespace-nowrap">
+                                {isImport ? 'Hoàn kho HĐ' : 'Tự động POS'}
+                              </span>
+                            )}
+                            {isMulti && (
+                              <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-slate-100 text-slate-700 border border-slate-200 whitespace-nowrap">
+                                {items.length} nguyên liệu
+                              </span>
+                            )}
                           </div>
-                          <div className="font-semibold text-sm text-slate-900 mt-1">
-                            {tx.ingredientName}{' '}
-                            <span className="font-mono text-xs font-normal text-slate-500 whitespace-nowrap">
-                              ({tx.ingredientCode})
-                            </span>
-                          </div>
+
+                          {isMulti ? (
+                            <div className="mt-1.5 space-y-1 text-xs">
+                              {items.slice(0, 3).map((item) => (
+                                <div
+                                  key={item.ingredientId}
+                                  className="flex items-baseline justify-between gap-2"
+                                >
+                                  <span className="font-medium text-slate-900 truncate">
+                                    {item.ingredientName}{' '}
+                                    <span className="font-mono text-[11px] font-normal text-slate-500">
+                                      ({item.ingredientCode})
+                                    </span>
+                                  </span>
+                                  <span
+                                    className={`font-mono font-semibold tabular-nums whitespace-nowrap shrink-0 ${
+                                      isImport ? 'text-emerald-700' : 'text-amber-700'
+                                    }`}
+                                  >
+                                    {isImport ? '+' : '-'}
+                                    {formatQuantity(item.quantity)} {item.unit}
+                                  </span>
+                                </div>
+                              ))}
+                              {items.length > 3 && (
+                                <div className="text-[11px] font-medium text-teal-700">
+                                  +{items.length - 3} nguyên liệu khác (bấm Xem chi tiết)
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="font-semibold text-sm text-slate-900 mt-1">
+                              {items[0].ingredientName}{' '}
+                              <span className="font-mono text-xs font-normal text-slate-500 whitespace-nowrap">
+                                ({items[0].ingredientCode})
+                              </span>
+                            </div>
+                          )}
                         </div>
 
-                        <div className="text-right shrink-0">
-                          <div
-                            className={`font-mono text-sm font-bold tabular-nums whitespace-nowrap ${
-                              isImport ? 'text-emerald-700' : 'text-amber-700'
-                            }`}
-                          >
-                            {isImport ? '+' : '-'}
-                            {formatQuantity(tx.quantity)} {tx.unit}
+                        {!isMulti && (
+                          <div className="text-right shrink-0">
+                            <div
+                              className={`font-mono text-sm font-bold tabular-nums whitespace-nowrap ${
+                                isImport ? 'text-emerald-700' : 'text-amber-700'
+                              }`}
+                            >
+                              {isImport ? '+' : '-'}
+                              {formatQuantity(items[0].quantity)} {items[0].unit}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-500 tabular-nums whitespace-nowrap">
+                              {formatQuantity(items[0].stockBefore)} →{' '}
+                              {formatQuantity(items[0].stockAfter)} {items[0].unit}
+                            </div>
                           </div>
-                          <div className="text-[11px] font-mono text-slate-500 tabular-nums whitespace-nowrap">
-                            {formatQuantity(tx.stockBefore)} → {formatQuantity(tx.stockAfter)}{' '}
-                            {tx.unit}
-                          </div>
-                        </div>
+                        )}
                       </div>
 
                       <div className="text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
                         {isImport ? (
-                          <span>
-                            {tx.supplierName || 'Nhập lẻ trực tiếp'} ·{' '}
-                            <span className="font-mono font-semibold text-slate-800 whitespace-nowrap">
-                              {formatVND(tx.totalAmount || 0)}
+                          tx.source === 'pos_auto' ? (
+                            <span>{tx.reason || 'Hoàn kho từ hóa đơn đã xóa'}</span>
+                          ) : (
+                            <span>
+                              {tx.supplierName || 'Nhập lẻ trực tiếp'} ·{' '}
+                              <span className="font-mono font-semibold text-slate-800 whitespace-nowrap">
+                                {formatVND(tx.totalAmount || 0)}
+                              </span>
                             </span>
-                          </span>
+                          )
                         ) : (
                           <span>{tx.reason || 'Xuất bếp / Pha chế'}</span>
                         )}
@@ -1291,16 +1337,19 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   ) : (
                     filteredTransactions.map((tx) => {
                       const isImport = tx.type === 'import';
+                      const items = getTransactionItems(tx);
+                      const isMulti = items.length > 1;
+                      const totalQty = items.reduce((s, item) => s + item.quantity, 0);
                       return (
                         <tr
                           key={tx.id}
                           onClick={() => setViewingSlip(tx)}
                           className="hover:bg-slate-50/80 transition-colors cursor-pointer"
                         >
-                          <td className="px-5 py-3.5 font-mono text-xs font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                          <td className="px-5 py-3.5 font-mono text-xs font-semibold text-slate-900 tabular-nums whitespace-nowrap align-top">
                             {tx.code}
                           </td>
-                          <td className="px-4 py-3.5 whitespace-nowrap">
+                          <td className="px-4 py-3.5 whitespace-nowrap align-top">
                             {isImport ? (
                               <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 whitespace-nowrap">
                                 <ArrowDownLeft className="w-3.5 h-3.5" />
@@ -1312,38 +1361,122 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                 Xuất kho
                               </span>
                             )}
+                            {tx.source === 'pos_auto' && (
+                              <div className="mt-1">
+                                <span className="inline-block px-1.5 py-0.5 text-[10px] font-medium rounded bg-teal-50 text-teal-800 border border-teal-200 whitespace-nowrap">
+                                  {isImport ? 'Hoàn kho HĐ' : 'Tự động POS'}
+                                </span>
+                              </div>
+                            )}
                           </td>
-                          <td className="px-4 py-3.5">
-                            <div className="font-medium text-slate-900">{tx.ingredientName}</div>
-                            <div className="text-xs font-mono text-slate-500 whitespace-nowrap">
-                              {tx.ingredientCode}
-                            </div>
-                          </td>
-                          <td className="px-4 py-3.5 text-right whitespace-nowrap">
-                            <div
-                              className={`font-mono font-bold tabular-nums whitespace-nowrap ${
-                                isImport ? 'text-emerald-700' : 'text-amber-700'
-                              }`}
-                            >
-                              {isImport ? '+' : '-'}
-                              {formatQuantity(tx.quantity)} {tx.unit}
-                            </div>
-                            <div className="text-[11px] font-mono text-slate-500 tabular-nums mt-0.5 whitespace-nowrap">
-                              {formatQuantity(tx.stockBefore)} → {formatQuantity(tx.stockAfter)}{' '}
-                              {tx.unit}
-                            </div>
-                          </td>
-                          <td className="px-4 py-3.5 text-xs">
-                            {isImport ? (
-                              <div>
-                                <div className="font-medium text-slate-800">
-                                  {tx.supplierName || 'Nhập lẻ trực tiếp'}
-                                </div>
-                                <div className="font-mono text-slate-600 tabular-nums mt-0.5 whitespace-nowrap">
-                                  {formatVND(tx.totalAmount || 0)} ({formatVND(tx.unitPrice || 0)}/
-                                  {tx.unit})
+                          <td className="px-4 py-3.5 align-top">
+                            {isMulti ? (
+                              <div className="space-y-1">
+                                <span className="inline-block px-1.5 py-0.5 text-[10px] font-semibold rounded bg-slate-100 text-slate-700 border border-slate-200 whitespace-nowrap">
+                                  {items.length} nguyên liệu
+                                </span>
+                                <div className="space-y-0.5 text-xs">
+                                  {items.slice(0, 3).map((item) => (
+                                    <div
+                                      key={item.ingredientId}
+                                      className="text-slate-800 truncate max-w-[240px]"
+                                    >
+                                      <span className="font-mono text-[11px] text-slate-500">
+                                        {item.ingredientCode}
+                                      </span>{' '}
+                                      · {item.ingredientName}{' '}
+                                      <span
+                                        className={`font-mono font-semibold ${
+                                          isImport ? 'text-emerald-700' : 'text-amber-700'
+                                        }`}
+                                      >
+                                        ({isImport ? '+' : '-'}
+                                        {formatQuantity(item.quantity)} {item.unit})
+                                      </span>
+                                    </div>
+                                  ))}
+                                  {items.length > 3 && (
+                                    <div className="text-[11px] font-medium text-teal-700">
+                                      +{items.length - 3} nguyên liệu khác
+                                    </div>
+                                  )}
                                 </div>
                               </div>
+                            ) : (
+                              <>
+                                <div className="font-medium text-slate-900">
+                                  {items[0].ingredientName}
+                                </div>
+                                <div className="text-xs font-mono text-slate-500 whitespace-nowrap">
+                                  {items[0].ingredientCode}
+                                </div>
+                              </>
+                            )}
+                          </td>
+                          <td className="px-4 py-3.5 text-right whitespace-nowrap align-top">
+                            {isMulti ? (
+                              <>
+                                <div
+                                  className={`font-mono font-bold tabular-nums whitespace-nowrap ${
+                                    isImport ? 'text-emerald-700' : 'text-amber-700'
+                                  }`}
+                                >
+                                  {items.length} mặt hàng
+                                </div>
+                                <div className="text-[11px] font-mono text-slate-500 tabular-nums mt-0.5 whitespace-nowrap">
+                                  Tổng SL: {isImport ? '+' : '-'}
+                                  {formatQuantity(totalQty)}
+                                </div>
+                              </>
+                            ) : (
+                              <>
+                                <div
+                                  className={`font-mono font-bold tabular-nums whitespace-nowrap ${
+                                    isImport ? 'text-emerald-700' : 'text-amber-700'
+                                  }`}
+                                >
+                                  {isImport ? '+' : '-'}
+                                  {formatQuantity(items[0].quantity)} {items[0].unit}
+                                </div>
+                                <div className="text-[11px] font-mono text-slate-500 tabular-nums mt-0.5 whitespace-nowrap">
+                                  {formatQuantity(items[0].stockBefore)} →{' '}
+                                  {formatQuantity(items[0].stockAfter)} {items[0].unit}
+                                </div>
+                              </>
+                            )}
+                          </td>
+                          <td className="px-4 py-3.5 text-xs align-top">
+                            {isImport ? (
+                              tx.source === 'pos_auto' ? (
+                                <div>
+                                  <div className="font-medium text-slate-800">
+                                    {tx.reason || 'Hoàn kho khi xóa hóa đơn'}
+                                  </div>
+                                  {tx.note && (
+                                    <div className="text-slate-500 truncate max-w-[190px] mt-0.5">
+                                      {tx.note}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <div>
+                                  <div className="font-medium text-slate-800">
+                                    {tx.supplierName || 'Nhập lẻ trực tiếp'}
+                                  </div>
+                                  <div className="font-mono text-slate-600 tabular-nums mt-0.5 whitespace-nowrap">
+                                    {isMulti ? (
+                                      <span className="font-semibold text-slate-800">
+                                        Tổng: {formatVND(tx.totalAmount || 0)}
+                                      </span>
+                                    ) : (
+                                      <>
+                                        {formatVND(tx.totalAmount || 0)} (
+                                        {formatVND(items[0].unitPrice || 0)}/{items[0].unit})
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+                              )
                             ) : (
                               <div>
                                 <div className="font-medium text-slate-800">
@@ -1357,10 +1490,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                               </div>
                             )}
                           </td>
-                          <td className="px-4 py-3.5 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                          <td className="px-4 py-3.5 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap align-top">
                             {formatDateTimeVN(tx.occurredAt)}
                           </td>
-                          <td className="px-4 py-3.5">
+                          <td className="px-4 py-3.5 align-top">
                             {tx.createdByName ? (
                               <div>
                                 <div className="text-xs font-semibold text-slate-800 whitespace-nowrap">
@@ -1382,7 +1515,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                               </span>
                             )}
                           </td>
-                          <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                          <td className="px-5 py-3.5 text-right whitespace-nowrap align-top">
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1842,6 +1975,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         currentUserProfile={currentUserProfile}
         initialIngredientId={importModalState.ingredientId}
         initialSupplierId={importModalState.supplierId}
+        onQuickCreateIngredient={onAddIngredient}
         onSubmitImport={onCreateImport}
         onShowToast={onShowToast}
       />
