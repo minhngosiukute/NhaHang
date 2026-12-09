@@ -1,0 +1,6 @@
+{
+  "name": "An Nhiên HMS — Quản lý Nhà hàng & Khách sạn",
+  "description": "Hệ thống quản lý vận hành khách sạn (PMS) và nhà hàng (POS) toàn diện bằng tiếng Việt.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
