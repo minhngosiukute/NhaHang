@@ -90,31 +90,31 @@ function sanitizeRecipe(recipe?: MenuRecipeItem[]): MenuRecipeItem[] {
 
 function sanitizeOrderItems(items: OrderItem[]): OrderItem[] {
   return items.slice(0, 50).map((item) => ({
-    menuItemId: String(item.menuItemId).slice(0, 128),
-    name: String(item.name).trim().slice(0, 120),
+    menuItemId: String(item.menuItemId || '').slice(0, 128),
+    name: (String(item.name || '').trim() || 'Món ăn').slice(0, 120),
     price: Math.max(0, Number(item.price) || 0),
     quantity: Math.max(1, Math.min(500, Math.round(Number(item.quantity) || 1))),
   }));
 }
 
 function sanitizeCharges(charges: RoomRestaurantCharge[]): RoomRestaurantCharge[] {
-  return charges.slice(0, 30).map((charge) => ({
-    id: String(charge.id).slice(0, 128),
-    tableName: String(charge.tableName).trim().slice(0, 40),
-    items: sanitizeOrderItems(charge.items),
+  return charges.slice(-50).map((charge) => ({
+    id: String(charge.id || generateId('chg')).slice(0, 128),
+    tableName: (String(charge.tableName || '').trim() || 'Bàn').slice(0, 40),
+    items: sanitizeOrderItems(charge.items || []),
     totalAmount: Math.max(0, Number(charge.totalAmount) || 0),
-    chargedAt: String(charge.chargedAt).slice(0, 40),
+    chargedAt: String(charge.chargedAt || new Date().toISOString()).slice(0, 40),
   }));
 }
 
 function sanitizeStay(stay: RoomStay): RoomStay {
   return {
-    guestName: stay.guestName.trim().slice(0, 120),
-    phone: stay.phone.trim().slice(0, 30),
-    cccd: stay.cccd.trim().slice(0, 30),
+    guestName: (String(stay.guestName || '').trim() || 'Khách lưu trú').slice(0, 120),
+    phone: String(stay.phone || '').trim().slice(0, 30),
+    cccd: String(stay.cccd || '').trim().slice(0, 30),
     guestCount: Math.max(1, Math.min(20, Math.round(Number(stay.guestCount) || 1))),
     nights: Math.max(1, Math.min(365, Math.round(Number(stay.nights) || 1))),
-    checkInAt: String(stay.checkInAt).slice(0, 40),
+    checkInAt: String(stay.checkInAt || new Date().toISOString()).slice(0, 40),
     charges: sanitizeCharges(stay.charges || []),
   };
 }
@@ -1407,12 +1407,12 @@ export function useHospitalityStore(
 
       const stockBefore = roundQty(ing.currentStock);
       const stockAfter = roundQty(stockBefore - qty);
-      const txId = generateId('invtx');
+      const txId = `${generateId('invtx')}_${slipOffset}`;
       const slipCode = generateInventorySlipCode(
         'export',
         state.inventoryTransactions.length + slipOffset,
         occurredDate
-      );
+      ).slice(0, 32);
       slipOffset += 1;
 
       batch.update(doc(db, 'ingredients', ing.id), {
@@ -1438,7 +1438,7 @@ export function useHospitalityStore(
         occurredAt: params.occurredIso.slice(0, 40),
         ...(params.note ? { note: params.note.slice(0, 300) } : {}),
         ...(validActorUid ? { createdByUid: validActorUid } : {}),
-        createdByName: params.actor.name,
+        createdByName: (params.actor.name || 'Nhân sự').slice(0, 120),
         ...(params.actor.email ? { createdByEmail: params.actor.email } : {}),
         createdByRole: params.actor.role,
         createdAt: serverTimestamp(),
@@ -1591,7 +1591,7 @@ export function useHospitalityStore(
 
     const newCharge: RoomRestaurantCharge = {
       id: generateId('chg'),
-      tableName: table.name.slice(0, 40),
+      tableName: (table.name.trim() || 'Bàn').slice(0, 40),
       items: cleanItems,
       totalAmount,
       chargedAt: nowIso,
@@ -1599,7 +1599,7 @@ export function useHospitalityStore(
 
     const nextStay = sanitizeStay({
       ...room.stay,
-      charges: [...room.stay.charges, newCharge],
+      charges: [...(room.stay.charges || []), newCharge],
     });
 
     const actor = resolveActorInfo(profile, uid);

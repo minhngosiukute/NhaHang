@@ -80,6 +80,7 @@ export const PosView: React.FC<PosViewProps> = ({
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
   const [chargeRoomModalOpen, setChargeRoomModalOpen] = useState(false);
   const [targetRoomId, setTargetRoomId] = useState<string>('');
+  const [submittingAction, setSubmittingAction] = useState(false);
 
   const selectedTable = useMemo(
     () => tables.find((t) => t.id === selectedTableId) || tables[0] || null,
@@ -125,19 +126,48 @@ export const PosView: React.FC<PosViewProps> = ({
     );
   };
 
+  const parsePosErrorMessage = (err: unknown): string => {
+    const raw = err instanceof Error ? err.message : String(err || '');
+    try {
+      const parsed = JSON.parse(raw) as { error?: string; path?: string | null };
+      if (parsed?.error) {
+        if (parsed.error.includes('Missing or insufficient permissions')) {
+          return `Thiếu quyền hoặc dữ liệu chưa hợp lệ khi ghi Firestore (${parsed.path || 'unknown'}). Vui lòng thử lại hoặc liên hệ Quản lý.`;
+        }
+        return parsed.error;
+      }
+    } catch {
+      // Not a JSON-encoded FirestoreErrorInfo
+    }
+    return raw || 'Đã xảy ra lỗi khi lưu dữ liệu lên hệ thống. Vui lòng thử lại.';
+  };
+
   const handleConfirmPayAtDesk = async () => {
-    if (!selectedTable) return;
+    if (!selectedTable || submittingAction) return;
     const tableName = selectedTable.name;
-    const result = await onPayTable(selectedTable.id, paymentMethod);
-    setPayModalOpen(false);
-    if (result?.invoice) {
-      onShowToast(
-        'success',
-        `Đã thanh toán ${tableName}`,
-        `Hóa đơn ${result.invoice.code} · ${formatVND(result.invoice.totalAmount)}`
-      );
-      emitStockWarningsToast(result.stockWarnings);
-      onOpenInvoice(result.invoice);
+    setSubmittingAction(true);
+    try {
+      const result = await onPayTable(selectedTable.id, paymentMethod);
+      setPayModalOpen(false);
+      if (result?.invoice) {
+        onShowToast(
+          'success',
+          `Đã thanh toán ${tableName}`,
+          `Hóa đơn ${result.invoice.code} · ${formatVND(result.invoice.totalAmount)}`
+        );
+        emitStockWarningsToast(result.stockWarnings);
+        onOpenInvoice(result.invoice);
+      } else {
+        onShowToast(
+          'error',
+          'Không thể thanh toán tại bàn',
+          'Phiếu món không hợp lệ hoặc phiên đăng nhập đã thay đổi.'
+        );
+      }
+    } catch (err) {
+      onShowToast('error', 'Lỗi thanh toán tại bàn', parsePosErrorMessage(err));
+    } finally {
+      setSubmittingAction(false);
     }
   };
 
@@ -151,19 +181,32 @@ export const PosView: React.FC<PosViewProps> = ({
   };
 
   const handleConfirmChargeRoom = async () => {
-    if (!selectedTable || !targetRoomId) return;
+    if (!selectedTable || !targetRoomId || submittingAction) return;
     const tableName = selectedTable.name;
     const chargeTotal = selectedTableTotal;
     const room = occupiedRooms.find((r) => r.id === targetRoomId);
-    const result = await onChargeToRoom(selectedTable.id, targetRoomId);
-    setChargeRoomModalOpen(false);
-    if (result) {
-      onShowToast(
-        'success',
-        `Đã chuyển hóa đơn ${tableName} về Phòng ${room?.number || ''}`,
-        `${formatVND(chargeTotal)} đã được ghi nợ vào hóa đơn phòng.`
-      );
-      emitStockWarningsToast(result.stockWarnings);
+    setSubmittingAction(true);
+    try {
+      const result = await onChargeToRoom(selectedTable.id, targetRoomId);
+      setChargeRoomModalOpen(false);
+      if (result) {
+        onShowToast(
+          'success',
+          `Đã chuyển hóa đơn ${tableName} về Phòng ${room?.number || ''}`,
+          `${formatVND(chargeTotal)} đã được ghi nợ vào hóa đơn phòng.`
+        );
+        emitStockWarningsToast(result.stockWarnings);
+      } else {
+        onShowToast(
+          'error',
+          'Không thể chuyển hóa đơn vào phòng',
+          'Phòng đã check-out hoặc bàn không còn món gọi.'
+        );
+      }
+    } catch (err) {
+      onShowToast('error', 'Lỗi chuyển hóa đơn về phòng', parsePosErrorMessage(err));
+    } finally {
+      setSubmittingAction(false);
     }
   };
 
@@ -634,17 +677,19 @@ export const PosView: React.FC<PosViewProps> = ({
           <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 sm:gap-3 pt-3 border-t border-slate-100">
             <button
               type="button"
+              disabled={submittingAction}
               onClick={() => setPayModalOpen(false)}
-              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap"
             >
               Hủy bỏ
             </button>
             <button
               type="button"
+              disabled={submittingAction}
               onClick={handleConfirmPayAtDesk}
-              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap"
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-50 transition-colors whitespace-nowrap"
             >
-              Xác nhận thanh toán
+              {submittingAction ? 'Đang xử lý...' : 'Xác nhận thanh toán'}
             </button>
           </div>
         </div>
@@ -708,18 +753,19 @@ export const PosView: React.FC<PosViewProps> = ({
           <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 sm:gap-3 pt-3 border-t border-slate-100">
             <button
               type="button"
+              disabled={submittingAction}
               onClick={() => setChargeRoomModalOpen(false)}
-              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+              className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap"
             >
               Hủy bỏ
             </button>
             <button
               type="button"
-              disabled={!targetRoomId || occupiedRooms.length === 0}
+              disabled={!targetRoomId || occupiedRooms.length === 0 || submittingAction}
               onClick={handleConfirmChargeRoom}
               className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
             >
-              Xác nhận ghi nợ vào phòng
+              {submittingAction ? 'Đang xử lý...' : 'Xác nhận ghi nợ vào phòng'}
             </button>
           </div>
         </div>

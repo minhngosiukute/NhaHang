@@ -201,18 +201,18 @@ service cloud.firestore {
 
     function isValidChargesList(charges) {
       return charges is list
-        && charges.size() <= 30
+        && charges.size() <= 50
         && (
           charges.size() == 0
           || (
             charges[0] is map
             && charges[0].keys().hasAll(['id', 'tableName', 'items', 'totalAmount', 'chargedAt'])
             && charges[0].keys().hasOnly(['id', 'tableName', 'items', 'totalAmount', 'chargedAt'])
-            && charges[0].id is string && charges[0].id.size() <= 128
+            && charges[0].id is string && charges[0].id.size() >= 1 && charges[0].id.size() <= 128
             && charges[0].tableName is string && charges[0].tableName.size() >= 1 && charges[0].tableName.size() <= 40
             && isValidOrderItemsList(charges[0].items)
             && charges[0].totalAmount is number && charges[0].totalAmount >= 0
-            && charges[0].chargedAt is string && charges[0].chargedAt.size() <= 40
+            && charges[0].chargedAt is string && charges[0].chargedAt.size() >= 10 && charges[0].chargedAt.size() <= 40
           )
         );
     }
@@ -222,8 +222,8 @@ service cloud.firestore {
         && stay.keys().hasAll(['guestName', 'phone', 'cccd', 'guestCount', 'nights', 'checkInAt', 'charges'])
         && stay.keys().hasOnly(['guestName', 'phone', 'cccd', 'guestCount', 'nights', 'checkInAt', 'charges'])
         && stay.guestName is string && stay.guestName.size() >= 1 && stay.guestName.size() <= 120
-        && stay.phone is string && stay.phone.size() >= 1 && stay.phone.size() <= 30
-        && stay.cccd is string && stay.cccd.size() >= 1 && stay.cccd.size() <= 30
+        && stay.phone is string && stay.phone.size() <= 30
+        && stay.cccd is string && stay.cccd.size() <= 30
         && stay.guestCount is int && stay.guestCount >= 1 && stay.guestCount <= 20
         && stay.nights is int && stay.nights >= 1 && stay.nights <= 365
         && stay.checkInAt is string && stay.checkInAt.size() >= 10 && stay.checkInAt.size() <= 40
@@ -683,7 +683,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reservation', 'updatedAt'])
           )
           || (
-            (hasPermission('manageRooms') || hasPermission('managePos') || canCustomOperate())
+            (isAdmin() || hasPermission('manageRooms') || hasPermission('managePos') || canCustomOperate())
             && existing().status == 'occupied'
             && incoming().status == 'occupied'
             && incoming().diff(existing()).affectedKeys().hasOnly(['stay', 'updatedAt'])
@@ -737,7 +737,8 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'items', 'startedAt', 'updatedAt'])
         && (
-          hasPermission('managePos')
+          isAdmin()
+          || hasPermission('managePos')
           || (
             hasPermission('resetData')
             && incoming().status == 'empty'
@@ -818,7 +819,7 @@ service cloud.firestore {
         && isValidActivity(incoming())
         && incoming().createdAt == request.time
         && (
-          (isActiveUser() && (hasPermission('manageRooms') || hasPermission('managePos') || hasPermission('resetData')) && incoming().ownerId == request.auth.uid)
+          (isActiveUser() && (isAdmin() || hasPermission('manageRooms') || hasPermission('managePos') || hasPermission('resetData')) && incoming().ownerId == request.auth.uid)
           || (canCustomOperate() && isValidActiveUserRef(incoming().ownerId))
         );
       allow update: if false;
@@ -873,7 +874,7 @@ service cloud.firestore {
                 ])
               )
               || (
-                (hasPermission('managePos') || hasPermission('manageInvoices'))
+                (isAdmin() || hasPermission('managePos') || hasPermission('manageInvoices'))
                 && incoming().diff(existing()).affectedKeys().hasOnly(['currentStock', 'updatedAt'])
               )
               || (
@@ -948,7 +949,8 @@ service cloud.firestore {
             isActiveUser()
             && incoming().ownerId == request.auth.uid
             && (
-              hasPermission('manageInventory')
+              isAdmin()
+              || hasPermission('manageInventory')
               || hasPermission('resetData')
               || (
                 (hasPermission('managePos') || hasPermission('manageInvoices'))
