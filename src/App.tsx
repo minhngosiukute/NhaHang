@@ -428,7 +428,7 @@ export default function App() {
               </p>
             </div>
           </div>
-
+{/* Hiển thị ngày tháng và số phòng/bàn góc phải */}
           <div className="text-right shrink-0 hidden md:block">
             <div className="text-xs font-medium text-slate-700 capitalize">{todayFormatted}</div>
             {(canViewRoomsCount || canViewTablesCount) && (
