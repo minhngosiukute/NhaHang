@@ -1,8 +1,114 @@
 {
   "entities": {
+    "Bootstrap": {
+      "title": "Bootstrap",
+      "description": "Singleton sentinel document marking that the initial admin account has been bootstrapped.",
+      "type": "object",
+      "properties": {
+        "adminUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["adminUid", "createdAt"]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Staff or manager user profile with role, active status, and granular permissions.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "staff"]
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "permissions": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "isActive", "permissions", "createdAt", "updatedAt"]
+    },
+    "UserInvite": {
+      "title": "UserInvite",
+      "description": "Pre-configured invitation by email assigning initial role and permissions.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "staff"]
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "permissions": {
+          "type": "object"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "displayName", "role", "isActive", "permissions", "createdBy", "createdAt", "updatedAt"]
+    },
     "Workspace": {
       "title": "Workspace",
-      "description": "Tenant workspace sentinel document tracking initialization and ownership.",
+      "description": "Shared hospitality workspace sentinel document tracking sample seed status.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -10,11 +116,6 @@
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "ownerEmail": {
-          "type": "string",
-          "format": "email",
-          "maxLength": 200
         },
         "seeded": {
           "type": "boolean"
@@ -61,12 +162,10 @@
           "enum": ["available", "occupied", "reserved", "cleaning"]
         },
         "stay": {
-          "type": "object",
-          "description": "Active guest check-in details and charged restaurant orders."
+          "type": "object"
         },
         "reservation": {
-          "type": "object",
-          "description": "Upcoming room reservation details."
+          "type": "object"
         },
         "createdAt": {
           "type": "string",
@@ -107,8 +206,7 @@
           "enum": ["empty", "serving"]
         },
         "items": {
-          "type": "array",
-          "description": "Ordered menu items currently open on this table (max 50 items)."
+          "type": "array"
         },
         "startedAt": {
           "type": "string",
@@ -216,6 +314,10 @@
         "createdAt": {
           "type": "string",
           "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
         }
       },
       "required": [
@@ -274,29 +376,41 @@
     }
   },
   "firestore": {
+    "/system/{docId}": {
+      "schema": { "$ref": "#/entities/Bootstrap" },
+      "description": "Singleton bootstrap sentinel document."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "User accounts, roles, active status, and permissions."
+    },
+    "/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/UserInvite" },
+      "description": "Email-keyed staff invitations managed by admins."
+    },
     "/workspaces/{workspaceId}": {
       "schema": { "$ref": "#/entities/Workspace" },
-      "description": "Per-user workspace sentinel document."
+      "description": "Shared operational workspace sentinel."
     },
     "/rooms/{roomId}": {
       "schema": { "$ref": "#/entities/Room" },
-      "description": "Hotel rooms scoped by ownerId."
+      "description": "Shared hotel rooms inventory and occupancy state."
     },
     "/tables/{tableId}": {
       "schema": { "$ref": "#/entities/DiningTable" },
-      "description": "Restaurant dining tables scoped by ownerId."
+      "description": "Shared restaurant dining tables and open orders."
     },
     "/menu/{menuItemId}": {
       "schema": { "$ref": "#/entities/MenuItem" },
-      "description": "Restaurant menu catalog items scoped by ownerId."
+      "description": "Shared restaurant menu items."
     },
     "/invoices/{invoiceId}": {
       "schema": { "$ref": "#/entities/Invoice" },
-      "description": "Immutable paid invoices scoped by ownerId."
+      "description": "Shared paid invoices ledger."
     },
     "/activities/{activityId}": {
       "schema": { "$ref": "#/entities/ActivityLog" },
-      "description": "Operational activity log entries scoped by ownerId."
+      "description": "Shared operational activity feed."
     }
   }
 }

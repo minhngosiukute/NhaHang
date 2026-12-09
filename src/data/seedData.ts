@@ -607,3 +607,28 @@ export function createSeedData(): HospitalityState {
     activities,
   };
 }
+
+export function createCleanCatalogData(): HospitalityState {
+  const base = createSeedData();
+  return {
+    rooms: base.rooms.map(({ id, number, floor, type, pricePerNight }) => ({
+      id,
+      number,
+      floor,
+      type,
+      pricePerNight,
+      status: 'available',
+    })),
+    tables: base.tables.map(({ id, name, zone, capacity }) => ({
+      id,
+      name,
+      zone,
+      capacity,
+      status: 'empty',
+      items: [],
+    })),
+    menu: base.menu,
+    invoices: [],
+    activities: [],
+  };
+}

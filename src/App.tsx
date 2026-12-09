@@ -1,20 +1,22 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { User, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { signOut } from 'firebase/auth';
 import {
   BedDouble,
   BookOpen,
   Building2,
-  Database,
+  Eraser,
   LayoutDashboard,
   Loader2,
-  LogIn,
+  Lock,
   LogOut,
   Menu,
   ReceiptText,
   RotateCcw,
+  ShieldCheck,
   UtensilsCrossed,
   X,
 } from 'lucide-react';
+import { LoginView } from './components/auth/LoginView';
 import { CatalogView } from './components/catalog/CatalogView';
 import { DashboardView } from './components/dashboard/DashboardView';
 import { InvoicesView } from './components/invoices/InvoicesView';
@@ -23,21 +25,59 @@ import { RoomsView } from './components/rooms/RoomsView';
 import { ConfirmModal } from './components/ui/ConfirmModal';
 import { InvoiceDetailModal } from './components/ui/InvoiceDetailModal';
 import { ToastContainer } from './components/ui/ToastContainer';
-import { auth, googleProvider } from './firebase';
+import { UsersManagementView } from './components/users/UsersManagementView';
+import { auth } from './firebase';
+import { useAuthProfile } from './hooks/useAuthProfile';
 import { useHospitalityStore } from './hooks/useHospitalityStore';
-import { Invoice, NavSection, ToastMessage } from './types';
+import { Invoice, NavSection, ToastMessage, UserProfile } from './types';
 import { generateId } from './utils/format';
+import { hasUserPermission } from './utils/permissions';
 
-const NAV_ITEMS: {
+interface NavItemConfig {
   id: NavSection;
   label: string;
   Icon: React.ComponentType<{ className?: string }>;
-}[] = [
-  { id: 'dashboard', label: 'Tổng quan', Icon: LayoutDashboard },
-  { id: 'rooms', label: 'Quản lý Phòng', Icon: BedDouble },
-  { id: 'pos', label: 'Bàn & Gọi món', Icon: UtensilsCrossed },
-  { id: 'catalog', label: 'Danh mục & Thực đơn', Icon: BookOpen },
-  { id: 'invoices', label: 'Lịch sử Hóa đơn', Icon: ReceiptText },
+  isPermitted: (profile: UserProfile | null) => boolean;
+}
+
+const NAV_ITEMS: NavItemConfig[] = [
+  {
+    id: 'dashboard',
+    label: 'Tổng quan',
+    Icon: LayoutDashboard,
+    isPermitted: (p) => hasUserPermission(p, 'viewDashboard'),
+  },
+  {
+    id: 'rooms',
+    label: 'Quản lý Phòng',
+    Icon: BedDouble,
+    isPermitted: (p) => hasUserPermission(p, 'manageRooms'),
+  },
+  {
+    id: 'pos',
+    label: 'Bàn & Gọi món',
+    Icon: UtensilsCrossed,
+    isPermitted: (p) => hasUserPermission(p, 'managePos'),
+  },
+  {
+    id: 'catalog',
+    label: 'Danh mục & Thực đơn',
+    Icon: BookOpen,
+    isPermitted: (p) => hasUserPermission(p, 'manageCatalog'),
+  },
+  {
+    id: 'invoices',
+    label: 'Lịch sử Hóa đơn',
+    Icon: ReceiptText,
+    isPermitted: (p) =>
+      hasUserPermission(p, 'viewInvoices') || hasUserPermission(p, 'manageInvoices'),
+  },
+  {
+    id: 'users',
+    label: 'Tài khoản & Phân quyền',
+    Icon: ShieldCheck,
+    isPermitted: (p) => Boolean(p && p.isActive && p.role === 'admin'),
+  },
 ];
 
 const SECTION_TITLES: Record<NavSection, { title: string; subtitle: string }> = {
@@ -61,28 +101,23 @@ const SECTION_TITLES: Record<NavSection, { title: string; subtitle: string }> = 
     title: 'Lịch sử Hóa đơn',
     subtitle: 'Tra cứu và kiểm tra chi tiết toàn bộ hóa đơn đã thanh toán',
   },
+  users: {
+    title: 'Tài khoản & Phân quyền',
+    subtitle: 'Quản lý tài khoản nhân viên, vai trò và quyền truy cập từng phân hệ theo thời gian thực',
+  },
 };
 
 export default function App() {
-  const [user, setUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [signingIn, setSigningIn] = useState(false);
-  const [authError, setAuthError] = useState('');
+  const { user, authReady, profile, profileReady } = useAuthProfile();
+  const store = useHospitalityStore(user, profile, authReady);
 
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
-    });
-    return unsub;
-  }, []);
-
-  const store = useHospitalityStore(user, authReady);
   const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const [viewingInvoice, setViewingInvoice] = useState<Invoice | null>(null);
 
   const dismissToast = useCallback((id: string) => {
@@ -100,25 +135,41 @@ export default function App() {
     []
   );
 
-  const handleGoogleSignIn = async () => {
-    setSigningIn(true);
-    setAuthError('');
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (!msg.includes('popup-closed-by-user')) {
-        setAuthError('Không thể đăng nhập bằng Google. Vui lòng thử lại.');
-      }
-    } finally {
-      setSigningIn(false);
+  const permittedNavItems = useMemo(
+    () => NAV_ITEMS.filter((item) => item.isPermitted(profile)),
+    [profile]
+  );
+
+  useEffect(() => {
+    if (permittedNavItems.length === 0) return;
+    const stillAllowed = permittedNavItems.some((item) => item.id === activeSection);
+    if (!stillAllowed) {
+      setActiveSection(permittedNavItems[0].id);
     }
-  };
+  }, [permittedNavItems, activeSection]);
+
+  const handleNavigate = useCallback(
+    (nextSection: NavSection) => {
+      const target = permittedNavItems.find((item) => item.id === nextSection);
+      if (target) {
+        setActiveSection(target.id);
+        setMobileMenuOpen(false);
+      } else {
+        showToast(
+          'warning',
+          'Không có quyền truy cập',
+          'Tài khoản của bạn chưa được cấp quyền mở phân hệ này.'
+        );
+      }
+    },
+    [permittedNavItems, showToast]
+  );
 
   const handleSignOut = async () => {
     try {
       await signOut(auth);
       setViewingInvoice(null);
+      setMobileMenuOpen(false);
       showToast('info', 'Đã đăng xuất khỏi tài khoản');
     } catch {
       showToast('error', 'Không thể đăng xuất, vui lòng thử lại.');
@@ -131,11 +182,25 @@ export default function App() {
       await store.resetSeedData();
       showToast(
         'success',
-        'Đã khôi phục dữ liệu mẫu trên Cloud',
+        'Đã nạp dữ liệu mẫu kiểm thử',
         'Toàn bộ phòng, bàn ăn, thực đơn và hóa đơn mẫu đã được lưu vào Firebase Firestore.'
       );
     } finally {
       setResetting(false);
+    }
+  };
+
+  const handleConfirmClearTransactions = async () => {
+    setClearing(true);
+    try {
+      await store.clearTransactionData();
+      showToast(
+        'success',
+        'Đã xóa sạch dữ liệu giao dịch',
+        'Toàn bộ phòng và bàn đã chuyển về trạng thái Trống; danh mục và tài khoản được giữ nguyên.'
+      );
+    } finally {
+      setClearing(false);
     }
   };
 
@@ -146,80 +211,68 @@ export default function App() {
     year: 'numeric',
   }).format(new Date());
 
-  const headerInfo = SECTION_TITLES[activeSection];
-
-  const handleSelectNav = (id: NavSection) => {
-    setActiveSection(id);
-    setMobileMenuOpen(false);
-  };
-
-  // Auth loading gate
-  if (!authReady) {
+  // 1. Auth / Profile loading gate
+  if (!authReady || (user && !profileReady)) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
         <div className="flex flex-col items-center gap-3 text-slate-600">
           <Loader2 className="w-7 h-7 animate-spin text-teal-700" />
-          <p className="text-sm font-medium">Đang kết nối hệ thống cơ sở dữ liệu...</p>
+          <p className="text-sm font-medium">Đang tải thông tin tài khoản...</p>
         </div>
       </div>
     );
   }
 
-  // Unauthenticated sign-in gate
+  // 2. Unauthenticated login gate (hide sidebar & main content)
   if (!user) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-8 space-y-6">
-          <div className="flex items-center gap-3.5">
-            <div className="w-11 h-11 rounded-xl bg-teal-700 text-white flex items-center justify-center shrink-0">
-              <Building2 className="w-6 h-6" />
-            </div>
-            <div>
-              <h1 className="text-xl font-bold text-slate-900 tracking-tight">An Nhiên HMS</h1>
-              <p className="text-xs text-slate-500">Quản lý Khách sạn &amp; Nhà hàng</p>
-            </div>
-          </div>
+      <>
+        <LoginView />
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      </>
+    );
+  }
 
-          <div className="space-y-2 border-t border-slate-100 pt-5">
-            <h2 className="text-base font-semibold text-slate-900">
-              Đăng nhập để đồng bộ dữ liệu đám mây
-            </h2>
-            <p className="text-sm text-slate-600 leading-relaxed">
-              Dữ liệu phòng nghỉ, bàn ăn, thực đơn và lịch sử hóa đơn được lưu trực tiếp trên{' '}
-              <span className="font-medium text-slate-800">Firebase Firestore</span>, giúp bạn truy
-              cập từ mọi thiết bị và không bị mất khi xóa bộ nhớ trình duyệt.
+  // 3. Locked account gate
+  if (profile && !profile.isActive) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-5">
+          <div className="w-12 h-12 rounded-xl bg-red-50 border border-red-200 text-red-600 flex items-center justify-center mx-auto">
+            <Lock className="w-6 h-6" />
+          </div>
+          <div className="space-y-2">
+            <h1 className="text-lg font-bold text-slate-900">
+              Tài khoản đã bị khóa, vui lòng liên hệ Quản lý
+            </h1>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              Tài khoản <span className="font-medium text-slate-700">{profile.email}</span> hiện
+              đang bị tạm khóa quyền truy cập vào hệ thống An Nhiên HMS.
             </p>
           </div>
-
-          {authError && (
-            <div className="bg-red-50 border border-red-200 text-red-700 text-xs rounded-lg px-3.5 py-2.5">
-              {authError}
-            </div>
-          )}
-
           <button
             type="button"
-            disabled={signingIn}
-            onClick={handleGoogleSignIn}
-            className="w-full inline-flex items-center justify-center gap-2.5 px-5 py-3 text-sm font-semibold text-white bg-teal-700 rounded-xl hover:bg-teal-800 disabled:opacity-60 transition-colors"
+            onClick={handleSignOut}
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-slate-800 rounded-xl hover:bg-slate-900 transition-colors"
           >
-            {signingIn ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <LogIn className="w-4 h-4" />
-            )}
-            <span>{signingIn ? 'Đang đăng nhập...' : 'Đăng nhập bằng Google'}</span>
+            <LogOut className="w-4 h-4" />
+            Đăng xuất
           </button>
-
-          <div className="flex items-center gap-2 text-xs text-slate-400 pt-1">
-            <Database className="w-3.5 h-3.5 shrink-0" />
-            <span>Dữ liệu khởi tạo mẫu sẵn sàng ngay sau khi đăng nhập lần đầu.</span>
-          </div>
         </div>
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
       </div>
     );
   }
+
+  const headerInfo = SECTION_TITLES[activeSection];
+  const isAdminUser = Boolean(profile && profile.isActive && profile.role === 'admin');
+  const canViewRoomsCount =
+    hasUserPermission(profile, 'manageRooms') ||
+    hasUserPermission(profile, 'managePos') ||
+    hasUserPermission(profile, 'manageCatalog') ||
+    hasUserPermission(profile, 'viewDashboard');
+  const canViewTablesCount =
+    hasUserPermission(profile, 'managePos') || hasUserPermission(profile, 'viewDashboard');
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
@@ -262,16 +315,16 @@ export default function App() {
           </button>
         </div>
 
-        {/* Navigation Links */}
+        {/* Navigation Links (Filtered by real-time RBAC permissions) */}
         <nav className="flex-1 p-3 space-y-1 overflow-y-auto" aria-label="Điều hướng chính">
-          {NAV_ITEMS.map((item) => {
+          {permittedNavItems.map((item) => {
             const Icon = item.Icon;
             const isActive = activeSection === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => handleSelectNav(item.id)}
+                onClick={() => handleNavigate(item.id)}
                 className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
                   isActive
                     ? 'bg-teal-50 text-teal-800 font-semibold'
@@ -289,35 +342,68 @@ export default function App() {
           })}
         </nav>
 
-        {/* Bottom User Info + Reset Seed Data */}
+        {/* Bottom User Profile + Sign Out + Reset Seed Data */}
         <div className="p-3 border-t border-slate-200 space-y-2.5">
-          <div className="px-2 py-1.5 flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-slate-800 truncate">
-                {user.displayName || 'Người dùng'}
+          {profile && (
+            <div className="px-2 py-1.5 flex items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                {profile.photoURL ? (
+                  <img
+                    src={profile.photoURL}
+                    alt={profile.displayName}
+                    referrerPolicy="no-referrer"
+                    className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
+                  />
+                ) : (
+                  <div className="w-9 h-9 rounded-full bg-teal-50 border border-teal-200 text-teal-800 text-xs font-bold flex items-center justify-center shrink-0">
+                    {profile.displayName.charAt(0).toUpperCase()}
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-900 truncate">
+                    {profile.displayName}
+                  </div>
+                  <div className="text-[11px] text-slate-500 truncate">{profile.email}</div>
+                  <div className="text-[11px] font-medium text-teal-700 mt-0.5">
+                    {profile.role === 'admin' ? 'Quản lý' : 'Nhân viên'}
+                  </div>
+                </div>
               </div>
-              <div className="text-[11px] text-slate-500 truncate">{user.email}</div>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                title="Đăng xuất"
+                aria-label="Đăng xuất"
+                className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors shrink-0"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={handleSignOut}
-              title="Đăng xuất"
-              aria-label="Đăng xuất"
-              className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors shrink-0"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
-          </div>
+          )}
 
-          <button
-            type="button"
-            disabled={resetting}
-            onClick={() => setResetConfirmOpen(true)}
-            className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-medium text-slate-600 bg-slate-50 border border-slate-200 rounded-lg hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50 transition-colors whitespace-nowrap"
-          >
-            <RotateCcw className={`w-3.5 h-3.5 shrink-0 ${resetting ? 'animate-spin' : ''}`} />
-            <span>{resetting ? 'Đang khôi phục...' : 'Khôi phục dữ liệu mẫu'}</span>
-          </button>
+          {isAdminUser && (
+            <div className="space-y-1.5">
+              <button
+                type="button"
+                disabled={clearing || resetting}
+                onClick={() => setClearConfirmOpen(true)}
+                className="w-full flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-medium text-red-700 bg-red-50/70 border border-red-200 rounded-lg hover:bg-red-100/80 disabled:opacity-50 transition-colors whitespace-nowrap"
+              >
+                <Eraser className={`w-3.5 h-3.5 shrink-0 ${clearing ? 'animate-pulse' : ''}`} />
+                <span>{clearing ? 'Đang xóa dữ liệu...' : 'Xóa sạch dữ liệu giao dịch'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={resetting || clearing}
+                onClick={() => setResetConfirmOpen(true)}
+                className="w-full flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-600 bg-slate-50 border border-slate-200 rounded-lg hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50 transition-colors whitespace-nowrap"
+              >
+                <RotateCcw className={`w-3.5 h-3.5 shrink-0 ${resetting ? 'animate-spin' : ''}`} />
+                <span>{resetting ? 'Đang nạp dữ liệu...' : 'Khôi phục dữ liệu mẫu'}</span>
+              </button>
+            </div>
+          )}
         </div>
       </aside>
 
@@ -346,16 +432,37 @@ export default function App() {
 
           <div className="text-right shrink-0 hidden md:block">
             <div className="text-xs font-medium text-slate-700 capitalize">{todayFormatted}</div>
-            <div className="text-[11px] text-slate-400 tabular-nums mt-0.5">
-              {store.state.rooms.filter((r) => r.status === 'occupied').length} phòng đang ở ·{' '}
-              {store.state.tables.filter((t) => t.status === 'serving').length} bàn đang phục vụ
-            </div>
+            {(canViewRoomsCount || canViewTablesCount) && (
+              <div className="text-[11px] text-slate-400 tabular-nums mt-0.5">
+                {canViewRoomsCount && (
+                  <span>
+                    {store.state.rooms.filter((r) => r.status === 'occupied').length} phòng đang ở
+                  </span>
+                )}
+                {canViewRoomsCount && canViewTablesCount && ' · '}
+                {canViewTablesCount && (
+                  <span>
+                    {store.state.tables.filter((t) => t.status === 'serving').length} bàn đang phục vụ
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         </header>
 
         {/* Active Module Viewport */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
-          {store.loading ? (
+          {permittedNavItems.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-12 text-center space-y-2">
+              <ShieldCheck className="w-9 h-9 text-slate-300 mx-auto" />
+              <p className="text-sm font-semibold text-slate-700">
+                Tài khoản chưa được cấp quyền truy cập phân hệ nào
+              </p>
+              <p className="text-xs text-slate-500">
+                Vui lòng liên hệ Quản lý để được phân quyền sử dụng hệ thống.
+              </p>
+            </div>
+          ) : store.loading && activeSection !== 'users' ? (
             <div className="bg-white border border-slate-200 rounded-xl p-12 flex flex-col items-center justify-center gap-3">
               <Loader2 className="w-7 h-7 animate-spin text-teal-700" />
               <p className="text-sm font-medium text-slate-600">
@@ -364,11 +471,11 @@ export default function App() {
             </div>
           ) : (
             <>
-              {activeSection === 'dashboard' && (
-                <DashboardView state={store.state} onNavigate={setActiveSection} />
+              {activeSection === 'dashboard' && hasUserPermission(profile, 'viewDashboard') && (
+                <DashboardView state={store.state} onNavigate={handleNavigate} />
               )}
 
-              {activeSection === 'rooms' && (
+              {activeSection === 'rooms' && hasUserPermission(profile, 'manageRooms') && (
                 <RoomsView
                   rooms={store.state.rooms}
                   onCheckIn={store.checkInRoom}
@@ -381,7 +488,7 @@ export default function App() {
                 />
               )}
 
-              {activeSection === 'pos' && (
+              {activeSection === 'pos' && hasUserPermission(profile, 'managePos') && (
                 <PosView
                   tables={store.state.tables}
                   menu={store.state.menu}
@@ -396,7 +503,7 @@ export default function App() {
                 />
               )}
 
-              {activeSection === 'catalog' && (
+              {activeSection === 'catalog' && hasUserPermission(profile, 'manageCatalog') && (
                 <CatalogView
                   rooms={store.state.rooms}
                   menu={store.state.menu}
@@ -411,27 +518,51 @@ export default function App() {
                 />
               )}
 
-              {activeSection === 'invoices' && (
-                <InvoicesView
-                  invoices={store.state.invoices}
-                  onOpenInvoice={setViewingInvoice}
-                />
+              {activeSection === 'invoices' &&
+                (hasUserPermission(profile, 'viewInvoices') ||
+                  hasUserPermission(profile, 'manageInvoices')) && (
+                  <InvoicesView
+                    invoices={store.state.invoices}
+                    onOpenInvoice={setViewingInvoice}
+                    canManage={hasUserPermission(profile, 'manageInvoices')}
+                    onUpdateInvoice={store.updateInvoice}
+                    onDeleteInvoice={store.deleteInvoice}
+                    onShowToast={showToast}
+                  />
+                )}
+
+              {activeSection === 'users' && profile?.role === 'admin' && (
+                <UsersManagementView currentUserProfile={profile} onShowToast={showToast} />
               )}
             </>
           )}
         </main>
       </div>
 
-      {/* Confirm Reset Modal */}
-      <ConfirmModal
-        open={resetConfirmOpen}
-        onClose={() => setResetConfirmOpen(false)}
-        onConfirm={handleConfirmReset}
-        title="Khôi phục dữ liệu mẫu"
-        message="Thao tác này sẽ xóa toàn bộ thay đổi hiện tại trên cơ sở dữ liệu và khôi phục lại danh sách phòng, bàn ăn, thực đơn và lịch sử hóa đơn mẫu ban đầu. Bạn có muốn tiếp tục?"
-        confirmLabel="Khôi phục ngay"
-        variant="danger"
-      />
+      {/* Admin Confirmation Modals: Reset Seed Data & Clear Transaction Data */}
+      {isAdminUser && (
+        <>
+          <ConfirmModal
+            open={resetConfirmOpen}
+            onClose={() => setResetConfirmOpen(false)}
+            onConfirm={handleConfirmReset}
+            title="Khôi phục dữ liệu mẫu"
+            message="Cảnh báo: Thao tác này sẽ nạp dữ liệu mẫu và có thể làm sai lệch số liệu thực tế. Bạn có chắc chắn muốn tiếp tục?"
+            confirmLabel="Nạp dữ liệu mẫu"
+            variant="danger"
+          />
+
+          <ConfirmModal
+            open={clearConfirmOpen}
+            onClose={() => setClearConfirmOpen(false)}
+            onConfirm={handleConfirmClearTransactions}
+            title="Xóa sạch dữ liệu giao dịch"
+            message="Thao tác này sẽ xóa toàn bộ hóa đơn, lịch sử hoạt động, đặt phòng, khách đang ở và đơn gọi món tại bàn; đưa toàn bộ phòng và bàn về trạng thái Trống, đồng thời giữ nguyên danh sách Phòng, Bàn, Thực đơn và Tài khoản. Bạn có chắc chắn muốn tiếp tục?"
+            confirmLabel="Xóa sạch ngay"
+            variant="danger"
+          />
+        </>
+      )}
 
       {/* Invoice Detail Receipt Modal */}
       <InvoiceDetailModal

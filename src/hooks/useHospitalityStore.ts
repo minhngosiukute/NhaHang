@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
+  WriteBatch,
   collection,
   deleteDoc,
   deleteField,
@@ -13,10 +14,9 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
-  where,
   writeBatch,
 } from 'firebase/firestore';
-import { createSeedData } from '../data/seedData';
+import { createCleanCatalogData, createSeedData } from '../data/seedData';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
   ActivityLog,
@@ -30,8 +30,10 @@ import {
   RoomReservation,
   RoomRestaurantCharge,
   RoomStay,
+  UserProfile,
 } from '../types';
 import { generateId, generateInvoiceCode } from '../utils/format';
+import { hasUserPermission } from '../utils/permissions';
 
 const EMPTY_STATE: HospitalityState = {
   rooms: [],
@@ -88,32 +90,47 @@ function sanitizeReservation(res: RoomReservation): RoomReservation {
   return clean;
 }
 
-function buildSeedBatchOps(
-  uid: string,
-  userEmail: string | null,
-  workspaceAlreadyExists: boolean
-) {
-  const seed = createSeedData();
-  const batch = writeBatch(db);
+async function commitBatchOps(ops: ((batch: WriteBatch) => void)[]): Promise<void> {
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+    const batch = writeBatch(db);
+    const chunk = ops.slice(i, i + CHUNK_SIZE);
+    for (const apply of chunk) {
+      apply(batch);
+    }
+    await batch.commit();
+  }
+}
 
-  const workspaceRef = doc(db, 'workspaces', uid);
+function buildDatasetOps(
+  uid: string,
+  dataset: HospitalityState,
+  workspaceDocId: string,
+  workspaceAlreadyExists: boolean,
+  seededFlag: boolean
+): ((batch: WriteBatch) => void)[] {
+  const ops: ((batch: WriteBatch) => void)[] = [];
+  const workspaceRef = doc(db, 'workspaces', workspaceDocId);
+
   if (workspaceAlreadyExists) {
-    batch.update(workspaceRef, {
-      seeded: true,
-      updatedAt: serverTimestamp(),
-    });
+    ops.push((batch) =>
+      batch.update(workspaceRef, {
+        seeded: seededFlag,
+        updatedAt: serverTimestamp(),
+      })
+    );
   } else {
-    batch.set(workspaceRef, {
-      ownerId: uid,
-      ...(userEmail ? { ownerEmail: userEmail.slice(0, 200) } : {}),
-      seeded: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    ops.push((batch) =>
+      batch.set(workspaceRef, {
+        ownerId: uid,
+        seeded: seededFlag,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
   }
 
-  for (const room of seed.rooms) {
-    const roomDocId = `${uid}_${room.id}`;
+  for (const room of dataset.rooms) {
     const payload: Record<string, unknown> = {
       ownerId: uid,
       number: room.number.slice(0, 20),
@@ -126,11 +143,10 @@ function buildSeedBatchOps(
     };
     if (room.stay) payload.stay = sanitizeStay(room.stay);
     if (room.reservation) payload.reservation = sanitizeReservation(room.reservation);
-    batch.set(doc(db, 'rooms', roomDocId), payload);
+    ops.push((batch) => batch.set(doc(db, 'rooms', room.id), payload));
   }
 
-  for (const table of seed.tables) {
-    const tableDocId = `${uid}_${table.id}`;
+  for (const table of dataset.tables) {
     const payload: Record<string, unknown> = {
       ownerId: uid,
       name: table.name.slice(0, 40),
@@ -142,24 +158,24 @@ function buildSeedBatchOps(
       updatedAt: serverTimestamp(),
     };
     if (table.startedAt) payload.startedAt = table.startedAt.slice(0, 40);
-    batch.set(doc(db, 'tables', tableDocId), payload);
+    ops.push((batch) => batch.set(doc(db, 'tables', table.id), payload));
   }
 
-  for (const item of seed.menu) {
-    const menuDocId = `${uid}_${item.id}`;
-    batch.set(doc(db, 'menu', menuDocId), {
-      ownerId: uid,
-      name: item.name.slice(0, 120),
-      category: item.category,
-      price: Math.max(1, Number(item.price)),
-      status: item.status,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+  for (const item of dataset.menu) {
+    ops.push((batch) =>
+      batch.set(doc(db, 'menu', item.id), {
+        ownerId: uid,
+        name: item.name.slice(0, 120),
+        category: item.category,
+        price: Math.max(1, Number(item.price)),
+        status: item.status,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
   }
 
-  for (const inv of seed.invoices) {
-    const invDocId = `${uid}_${inv.id}`;
+  for (const inv of dataset.invoices) {
     const details: Record<string, unknown> = {};
     if (typeof inv.details.nights === 'number') {
       details.nights = Math.max(1, Math.round(inv.details.nights));
@@ -174,25 +190,25 @@ function buildSeedBatchOps(
       details.chargedTables = sanitizeCharges(inv.details.chargedTables);
     }
 
-    const payload: Record<string, unknown> = {
-      ownerId: uid,
-      code: inv.code.slice(0, 32),
-      source: inv.source,
-      customerOrTable: inv.customerOrTable.slice(0, 120),
-      ...(inv.roomNumber ? { roomNumber: inv.roomNumber.slice(0, 20) } : {}),
-      paidAt: inv.paidAt.slice(0, 40),
-      paymentMethod: inv.paymentMethod,
-      roomAmount: Math.max(0, Number(inv.roomAmount)),
-      restaurantAmount: Math.max(0, Number(inv.restaurantAmount)),
-      totalAmount: Math.max(0, Number(inv.totalAmount)),
-      details,
-      createdAt: serverTimestamp(),
-    };
-    batch.set(doc(db, 'invoices', invDocId), payload);
+    ops.push((batch) =>
+      batch.set(doc(db, 'invoices', inv.id), {
+        ownerId: uid,
+        code: inv.code.slice(0, 32),
+        source: inv.source,
+        customerOrTable: inv.customerOrTable.slice(0, 120),
+        ...(inv.roomNumber ? { roomNumber: inv.roomNumber.slice(0, 20) } : {}),
+        paidAt: inv.paidAt.slice(0, 40),
+        paymentMethod: inv.paymentMethod,
+        roomAmount: Math.max(0, Number(inv.roomAmount)),
+        restaurantAmount: Math.max(0, Number(inv.restaurantAmount)),
+        totalAmount: Math.max(0, Number(inv.totalAmount)),
+        details,
+        createdAt: serverTimestamp(),
+      })
+    );
   }
 
-  for (const act of seed.activities) {
-    const actDocId = `${uid}_${act.id}`;
+  for (const act of dataset.activities) {
     const payload: Record<string, unknown> = {
       ownerId: uid,
       type: act.type,
@@ -204,13 +220,71 @@ function buildSeedBatchOps(
     if (typeof act.amount === 'number') {
       payload.amount = Math.max(0, Number(act.amount));
     }
-    batch.set(doc(db, 'activities', actDocId), payload);
+    ops.push((batch) => batch.set(doc(db, 'activities', act.id), payload));
   }
 
-  return batch;
+  return ops;
 }
 
-export function useHospitalityStore(user: User | null, authReady: boolean) {
+async function runClearTransactionDataOps(): Promise<void> {
+  const ops: ((batch: WriteBatch) => void)[] = [];
+
+  const [invoicesSnap, activitiesSnap, roomsSnap, tablesSnap] = await Promise.all([
+    getDocs(query(collection(db, 'invoices'), limit(500))),
+    getDocs(query(collection(db, 'activities'), limit(500))),
+    getDocs(query(collection(db, 'rooms'), limit(200))),
+    getDocs(query(collection(db, 'tables'), limit(200))),
+  ]);
+
+  invoicesSnap.docs.forEach((d) => {
+    ops.push((batch) => batch.delete(d.ref));
+  });
+
+  activitiesSnap.docs.forEach((d) => {
+    ops.push((batch) => batch.delete(d.ref));
+  });
+
+  roomsSnap.docs.forEach((d) => {
+    const data = d.data();
+    const needsReset =
+      data.status !== 'available' || 'stay' in data || 'reservation' in data;
+    if (needsReset) {
+      ops.push((batch) =>
+        batch.update(d.ref, {
+          status: 'available',
+          ...('stay' in data ? { stay: deleteField() } : {}),
+          ...('reservation' in data ? { reservation: deleteField() } : {}),
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+  });
+
+  tablesSnap.docs.forEach((d) => {
+    const data = d.data();
+    const hasItems = Array.isArray(data.items) && data.items.length > 0;
+    const needsReset =
+      data.status !== 'empty' || hasItems || 'startedAt' in data;
+    if (needsReset) {
+      ops.push((batch) =>
+        batch.update(d.ref, {
+          status: 'empty',
+          items: [],
+          ...('startedAt' in data ? { startedAt: deleteField() } : {}),
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+  });
+
+  await commitBatchOps(ops);
+}
+
+export function useHospitalityStore(
+  user: User | null,
+  profile: UserProfile | null,
+  authReady: boolean
+) {
   const [state, setState] = useState<HospitalityState>(EMPTY_STATE);
   const [loading, setLoading] = useState<boolean>(true);
   const [fatalError, setFatalError] = useState<Error | null>(null);
@@ -220,6 +294,36 @@ export function useHospitalityStore(user: User | null, authReady: boolean) {
   }
 
   const uid = user?.uid || null;
+  const isActive = Boolean(profile?.isActive);
+
+  const canReadRooms =
+    hasUserPermission(profile, 'manageRooms') ||
+    hasUserPermission(profile, 'managePos') ||
+    hasUserPermission(profile, 'manageCatalog') ||
+    hasUserPermission(profile, 'viewDashboard') ||
+    hasUserPermission(profile, 'resetData');
+
+  const canReadTables =
+    hasUserPermission(profile, 'managePos') ||
+    hasUserPermission(profile, 'viewDashboard') ||
+    hasUserPermission(profile, 'resetData');
+
+  const canReadMenu =
+    hasUserPermission(profile, 'managePos') ||
+    hasUserPermission(profile, 'manageCatalog') ||
+    hasUserPermission(profile, 'resetData');
+
+  const canReadInvoices =
+    hasUserPermission(profile, 'viewInvoices') ||
+    hasUserPermission(profile, 'viewDashboard') ||
+    hasUserPermission(profile, 'manageInvoices') ||
+    hasUserPermission(profile, 'resetData');
+
+  const canReadActivities =
+    hasUserPermission(profile, 'viewDashboard') ||
+    hasUserPermission(profile, 'resetData');
+
+  const isAdmin = profile?.role === 'admin' && isActive;
 
   useEffect(() => {
     if (!authReady) {
@@ -227,7 +331,7 @@ export function useHospitalityStore(user: User | null, authReady: boolean) {
       return;
     }
 
-    if (!uid || !user) {
+    if (!uid || !profile || !isActive) {
       setState(EMPTY_STATE);
       setLoading(false);
       return;
@@ -236,9 +340,13 @@ export function useHospitalityStore(user: User | null, authReady: boolean) {
     let cancelled = false;
     const unsubs: (() => void)[] = [];
 
-    const captureSnapshotError = (err: unknown, path: string) => {
+    const captureSnapshotError = (
+      err: unknown,
+      path: string,
+      op: OperationType = OperationType.LIST
+    ) => {
       try {
-        handleFirestoreError(err, OperationType.LIST, path);
+        handleFirestoreError(err, op, path);
       } catch (wrapped) {
         if (!cancelled) {
           setFatalError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
@@ -248,29 +356,45 @@ export function useHospitalityStore(user: User | null, authReady: boolean) {
 
     const bootstrapAndListen = async () => {
       setLoading(true);
-      try {
-        const wsRef = doc(db, 'workspaces', uid);
-        const wsSnap = await getDoc(wsRef);
-        if (!wsSnap.exists()) {
-          const seedBatch = buildSeedBatchOps(uid, user.email, false);
-          await seedBatch.commit();
+
+      // Auto-seed is disabled. Perform one-time baseline cleanup/initialization so the workspace starts clean (all 12 rooms & 12 tables available, 0 transactions).
+      if (isAdmin) {
+        try {
+          const cleanRef = doc(db, 'workspaces', 'clean_v2');
+          const cleanSnap = await getDoc(cleanRef);
+          if (!cleanSnap.exists()) {
+            const existingRoomsSnap = await getDocs(query(collection(db, 'rooms'), limit(1)));
+            if (existingRoomsSnap.empty) {
+              const cleanCatalog = createCleanCatalogData();
+              const ops = buildDatasetOps(uid, cleanCatalog, 'clean_v2', false, false);
+              await commitBatchOps(ops);
+            } else {
+              await runClearTransactionDataOps();
+              await setDoc(cleanRef, {
+                ownerId: uid,
+                seeded: false,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+        } catch (err) {
+          captureSnapshotError(err, 'workspaces/clean_v2', OperationType.WRITE);
+          return;
         }
-      } catch (err) {
-        captureSnapshotError(err, 'workspaces');
-        return;
       }
 
       if (cancelled) return;
 
       const readyFlags = {
-        rooms: false,
-        tables: false,
-        menu: false,
-        invoices: false,
-        activities: false,
+        rooms: !canReadRooms,
+        tables: !canReadTables,
+        menu: !canReadMenu,
+        invoices: !canReadInvoices,
+        activities: !canReadActivities,
       };
 
-      const markLoadedIfAllReady = () => {
+      const checkAllReady = () => {
         if (
           readyFlags.rooms &&
           readyFlags.tables &&
@@ -282,143 +406,165 @@ export function useHospitalityStore(user: User | null, authReady: boolean) {
         }
       };
 
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'rooms'), where('ownerId', '==', uid), limit(100)),
-          (snap) => {
-            const rooms: Room[] = snap.docs
-              .map((d) => {
-                const data = d.data();
-                return {
-                  id: d.id,
-                  number: String(data.number),
-                  floor: Number(data.floor),
-                  type: data.type,
-                  pricePerNight: Number(data.pricePerNight),
-                  status: data.status,
-                  ...(data.stay ? { stay: data.stay as RoomStay } : {}),
-                  ...(data.reservation ? { reservation: data.reservation as RoomReservation } : {}),
-                } as Room;
-              })
-              .sort((a, b) => a.number.localeCompare(b.number, 'vi'));
-            setState((prev) => ({ ...prev, rooms }));
-            readyFlags.rooms = true;
-            markLoadedIfAllReady();
-          },
-          (err) => captureSnapshotError(err, 'rooms')
-        )
-      );
+      if (canReadRooms) {
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'rooms'), limit(100)),
+            (snap) => {
+              const rooms: Room[] = snap.docs
+                .map((d) => {
+                  const data = d.data();
+                  return {
+                    id: d.id,
+                    number: String(data.number),
+                    floor: Number(data.floor),
+                    type: data.type,
+                    pricePerNight: Number(data.pricePerNight),
+                    status: data.status,
+                    ...(data.stay ? { stay: data.stay as RoomStay } : {}),
+                    ...(data.reservation ? { reservation: data.reservation as RoomReservation } : {}),
+                  } as Room;
+                })
+                .sort((a, b) => a.number.localeCompare(b.number, 'vi'));
+              setState((prev) => ({ ...prev, rooms }));
+              readyFlags.rooms = true;
+              checkAllReady();
+            },
+            (err) => captureSnapshotError(err, 'rooms')
+          )
+        );
+      } else {
+        setState((prev) => ({ ...prev, rooms: [] }));
+      }
 
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'tables'), where('ownerId', '==', uid), limit(50)),
-          (snap) => {
-            const tables: DiningTable[] = snap.docs
-              .map((d) => {
-                const data = d.data();
-                return {
-                  id: d.id,
-                  name: String(data.name),
-                  zone: data.zone,
-                  capacity: Number(data.capacity),
-                  status: data.status,
-                  items: Array.isArray(data.items) ? data.items : [],
-                  ...(data.startedAt ? { startedAt: String(data.startedAt) } : {}),
-                } as DiningTable;
-              })
-              .sort((a, b) => {
-                if (a.zone !== b.zone) return a.zone.localeCompare(b.zone, 'vi');
-                return a.name.localeCompare(b.name, 'vi');
-              });
-            setState((prev) => ({ ...prev, tables }));
-            readyFlags.tables = true;
-            markLoadedIfAllReady();
-          },
-          (err) => captureSnapshotError(err, 'tables')
-        )
-      );
+      if (canReadTables) {
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'tables'), limit(50)),
+            (snap) => {
+              const tables: DiningTable[] = snap.docs
+                .map((d) => {
+                  const data = d.data();
+                  return {
+                    id: d.id,
+                    name: String(data.name),
+                    zone: data.zone,
+                    capacity: Number(data.capacity),
+                    status: data.status,
+                    items: Array.isArray(data.items) ? data.items : [],
+                    ...(data.startedAt ? { startedAt: String(data.startedAt) } : {}),
+                  } as DiningTable;
+                })
+                .sort((a, b) => {
+                  if (a.zone !== b.zone) return a.zone.localeCompare(b.zone, 'vi');
+                  return a.name.localeCompare(b.name, 'vi');
+                });
+              setState((prev) => ({ ...prev, tables }));
+              readyFlags.tables = true;
+              checkAllReady();
+            },
+            (err) => captureSnapshotError(err, 'tables')
+          )
+        );
+      } else {
+        setState((prev) => ({ ...prev, tables: [] }));
+      }
 
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'menu'), where('ownerId', '==', uid), limit(150)),
-          (snap) => {
-            const menu: MenuItem[] = snap.docs
-              .map((d) => {
-                const data = d.data();
-                return {
-                  id: d.id,
-                  name: String(data.name),
-                  category: data.category,
-                  price: Number(data.price),
-                  status: data.status,
-                } as MenuItem;
-              })
-              .sort((a, b) => {
-                if (a.category !== b.category) return a.category.localeCompare(b.category, 'vi');
-                return a.name.localeCompare(b.name, 'vi');
-              });
-            setState((prev) => ({ ...prev, menu }));
-            readyFlags.menu = true;
-            markLoadedIfAllReady();
-          },
-          (err) => captureSnapshotError(err, 'menu')
-        )
-      );
+      if (canReadMenu) {
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'menu'), limit(150)),
+            (snap) => {
+              const menu: MenuItem[] = snap.docs
+                .map((d) => {
+                  const data = d.data();
+                  return {
+                    id: d.id,
+                    name: String(data.name),
+                    category: data.category,
+                    price: Number(data.price),
+                    status: data.status,
+                  } as MenuItem;
+                })
+                .sort((a, b) => {
+                  if (a.category !== b.category) return a.category.localeCompare(b.category, 'vi');
+                  return a.name.localeCompare(b.name, 'vi');
+                });
+              setState((prev) => ({ ...prev, menu }));
+              readyFlags.menu = true;
+              checkAllReady();
+            },
+            (err) => captureSnapshotError(err, 'menu')
+          )
+        );
+      } else {
+        setState((prev) => ({ ...prev, menu: [] }));
+      }
 
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'invoices'), where('ownerId', '==', uid), limit(200)),
-          (snap) => {
-            const invoices: Invoice[] = snap.docs
-              .map((d) => {
-                const data = d.data();
-                return {
-                  id: d.id,
-                  code: String(data.code),
-                  source: data.source,
-                  customerOrTable: String(data.customerOrTable),
-                  ...(data.roomNumber ? { roomNumber: String(data.roomNumber) } : {}),
-                  paidAt: String(data.paidAt),
-                  paymentMethod: data.paymentMethod,
-                  roomAmount: Number(data.roomAmount),
-                  restaurantAmount: Number(data.restaurantAmount),
-                  totalAmount: Number(data.totalAmount),
-                  details: data.details || {},
-                } as Invoice;
-              })
-              .sort((a, b) => new Date(b.paidAt).getTime() - new Date(a.paidAt).getTime());
-            setState((prev) => ({ ...prev, invoices }));
-            readyFlags.invoices = true;
-            markLoadedIfAllReady();
-          },
-          (err) => captureSnapshotError(err, 'invoices')
-        )
-      );
+      if (canReadInvoices) {
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'invoices'), limit(200)),
+            (snap) => {
+              const invoices: Invoice[] = snap.docs
+                .map((d) => {
+                  const data = d.data();
+                  return {
+                    id: d.id,
+                    code: String(data.code),
+                    source: data.source,
+                    customerOrTable: String(data.customerOrTable),
+                    ...(data.roomNumber ? { roomNumber: String(data.roomNumber) } : {}),
+                    paidAt: String(data.paidAt),
+                    paymentMethod: data.paymentMethod,
+                    roomAmount: Number(data.roomAmount),
+                    restaurantAmount: Number(data.restaurantAmount),
+                    totalAmount: Number(data.totalAmount),
+                    details: data.details || {},
+                  } as Invoice;
+                })
+                .sort((a, b) => new Date(b.paidAt).getTime() - new Date(a.paidAt).getTime());
+              setState((prev) => ({ ...prev, invoices }));
+              readyFlags.invoices = true;
+              checkAllReady();
+            },
+            (err) => captureSnapshotError(err, 'invoices')
+          )
+        );
+      } else {
+        setState((prev) => ({ ...prev, invoices: [] }));
+      }
 
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'activities'), where('ownerId', '==', uid), limit(30)),
-          (snap) => {
-            const activities: ActivityLog[] = snap.docs
-              .map((d) => {
-                const data = d.data();
-                return {
-                  id: d.id,
-                  type: data.type,
-                  title: String(data.title),
-                  subtitle: String(data.subtitle),
-                  ...(typeof data.amount === 'number' ? { amount: data.amount } : {}),
-                  createdAt: String(data.occurredAt || new Date().toISOString()),
-                } as ActivityLog;
-              })
-              .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-            setState((prev) => ({ ...prev, activities }));
-            readyFlags.activities = true;
-            markLoadedIfAllReady();
-          },
-          (err) => captureSnapshotError(err, 'activities')
-        )
-      );
+      if (canReadActivities) {
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'activities'), limit(30)),
+            (snap) => {
+              const activities: ActivityLog[] = snap.docs
+                .map((d) => {
+                  const data = d.data();
+                  return {
+                    id: d.id,
+                    type: data.type,
+                    title: String(data.title),
+                    subtitle: String(data.subtitle),
+                    ...(typeof data.amount === 'number' ? { amount: data.amount } : {}),
+                    createdAt: String(data.occurredAt || new Date().toISOString()),
+                  } as ActivityLog;
+                })
+                .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+              setState((prev) => ({ ...prev, activities }));
+              readyFlags.activities = true;
+              checkAllReady();
+            },
+            (err) => captureSnapshotError(err, 'activities')
+          )
+        );
+      } else {
+        setState((prev) => ({ ...prev, activities: [] }));
+      }
+
+      checkAllReady();
     };
 
     void bootstrapAndListen();
@@ -427,27 +573,47 @@ export function useHospitalityStore(user: User | null, authReady: boolean) {
       cancelled = true;
       unsubs.forEach((unsub) => unsub());
     };
-  }, [authReady, uid, user]);
+  }, [
+    authReady,
+    uid,
+    isActive,
+    isAdmin,
+    canReadRooms,
+    canReadTables,
+    canReadMenu,
+    canReadInvoices,
+    canReadActivities,
+  ]);
 
-  // --- RESET SEED DATA ---
+  // --- RESET SEED DATA (EXPLICIT ADMIN TEST ACTION ONLY) ---
   const resetSeedData = async () => {
-    if (!uid || !user) return;
+    if (!uid) return;
     const collectionsToClear = ['rooms', 'tables', 'menu', 'invoices', 'activities'] as const;
     try {
-      const deleteBatch = writeBatch(db);
+      const deleteOps: ((batch: WriteBatch) => void)[] = [];
       for (const colName of collectionsToClear) {
-        const snap = await getDocs(
-          query(collection(db, colName), where('ownerId', '==', uid), limit(250))
-        );
-        snap.docs.forEach((d) => deleteBatch.delete(d.ref));
+        const snap = await getDocs(query(collection(db, colName), limit(500)));
+        snap.docs.forEach((d) => {
+          deleteOps.push((batch) => batch.delete(d.ref));
+        });
       }
-      await deleteBatch.commit();
+      await commitBatchOps(deleteOps);
 
-      const wsSnap = await getDoc(doc(db, 'workspaces', uid));
-      const seedBatch = buildSeedBatchOps(uid, user.email, wsSnap.exists());
-      await seedBatch.commit();
+      const wsSnap = await getDoc(doc(db, 'workspaces', 'default'));
+      const seedOps = buildDatasetOps(uid, createSeedData(), 'default', wsSnap.exists(), true);
+      await commitBatchOps(seedOps);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'workspaces');
+      handleFirestoreError(err, OperationType.WRITE, 'workspaces/default');
+    }
+  };
+
+  // --- CLEAR ALL TRANSACTION DATA (KEEP ROOMS, TABLES, MENU, USERS) ---
+  const clearTransactionData = async () => {
+    if (!uid) return;
+    try {
+      await runClearTransactionDataOps();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'invoices');
     }
   };
 
@@ -477,7 +643,7 @@ export function useHospitalityStore(user: User | null, authReady: boolean) {
       charges: [],
     });
 
-    const actId = `${uid}_${generateId('act')}`;
+    const actId = generateId('act');
     const batch = writeBatch(db);
     batch.update(doc(db, 'rooms', roomId), {
       status: 'occupied',
@@ -546,7 +712,7 @@ export function useHospitalityStore(user: User | null, authReady: boolean) {
     const totalAmount = roomAmount + restaurantAmount;
     const source = restaurantAmount > 0 ? 'combo' : 'room';
 
-    const invId = `${uid}_${generateId('inv')}`;
+    const invId = generateId('inv');
     const code = generateInvoiceCode(state.invoices.length);
 
     const detailsObj: Invoice['details'] = {
@@ -569,7 +735,7 @@ export function useHospitalityStore(user: User | null, authReady: boolean) {
       details: detailsObj,
     };
 
-    const actId = `${uid}_${generateId('act')}`;
+    const actId = generateId('act');
     const batch = writeBatch(db);
     batch.update(doc(db, 'rooms', roomId), {
       status: 'cleaning',
@@ -617,7 +783,7 @@ export function useHospitalityStore(user: User | null, authReady: boolean) {
     if (!room) return;
 
     const nowIso = new Date().toISOString();
-    const actId = `${uid}_${generateId('act')}`;
+    const actId = generateId('act');
     const batch = writeBatch(db);
     batch.update(doc(db, 'rooms', roomId), {
       status: 'available',
@@ -734,7 +900,7 @@ export function useHospitalityStore(user: User | null, authReady: boolean) {
     const cleanItems = sanitizeOrderItems(table.items);
     const totalAmount = cleanItems.reduce((sum, i) => sum + i.price * i.quantity, 0);
 
-    const invId = `${uid}_${generateId('inv')}`;
+    const invId = generateId('inv');
     const code = generateInvoiceCode(state.invoices.length);
 
     const invoice: Invoice = {
@@ -752,7 +918,7 @@ export function useHospitalityStore(user: User | null, authReady: boolean) {
       },
     };
 
-    const actId = `${uid}_${generateId('act')}`;
+    const actId = generateId('act');
     const batch = writeBatch(db);
     batch.update(doc(db, 'tables', tableId), {
       status: 'empty',
@@ -819,7 +985,7 @@ export function useHospitalityStore(user: User | null, authReady: boolean) {
       charges: [...room.stay.charges, newCharge],
     });
 
-    const actId = `${uid}_${generateId('act')}`;
+    const actId = generateId('act');
     const batch = writeBatch(db);
     batch.update(doc(db, 'rooms', roomId), {
       stay: nextStay,
@@ -851,10 +1017,36 @@ export function useHospitalityStore(user: User | null, authReady: boolean) {
     }
   };
 
+  // --- INVOICE MANAGEMENT (ADMIN / AUTHORIZED STAFF) ---
+  const updateInvoice = async (
+    invoiceId: string,
+    payload: { customerOrTable: string; paymentMethod: PaymentMethod }
+  ) => {
+    if (!uid) return;
+    try {
+      await updateDoc(doc(db, 'invoices', invoiceId), {
+        customerOrTable: payload.customerOrTable.trim().slice(0, 120),
+        paymentMethod: payload.paymentMethod,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `invoices/${invoiceId}`);
+    }
+  };
+
+  const deleteInvoice = async (invoiceId: string) => {
+    if (!uid) return;
+    try {
+      await deleteDoc(doc(db, 'invoices', invoiceId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `invoices/${invoiceId}`);
+    }
+  };
+
   // --- CATALOG CRUD: ROOMS ---
   const addRoom = async (payload: Omit<Room, 'id' | 'status'>) => {
     if (!uid) return;
-    const roomId = `${uid}_${generateId('r')}`;
+    const roomId = generateId('r');
     try {
       await setDoc(doc(db, 'rooms', roomId), {
         ownerId: uid,
@@ -901,7 +1093,7 @@ export function useHospitalityStore(user: User | null, authReady: boolean) {
   // --- CATALOG CRUD: MENU ---
   const addMenuItem = async (payload: Omit<MenuItem, 'id'>) => {
     if (!uid) return;
-    const menuId = `${uid}_${generateId('m')}`;
+    const menuId = generateId('m');
     try {
       await setDoc(doc(db, 'menu', menuId), {
         ownerId: uid,
@@ -959,6 +1151,7 @@ export function useHospitalityStore(user: User | null, authReady: boolean) {
     state,
     loading,
     resetSeedData,
+    clearTransactionData,
     checkInRoom,
     reserveRoom,
     cancelReservation,
@@ -969,6 +1162,8 @@ export function useHospitalityStore(user: User | null, authReady: boolean) {
     removeTableItem,
     payTableAtDesk,
     chargeTableToRoom,
+    updateInvoice,
+    deleteInvoice,
     addRoom,
     updateRoom,
     deleteRoom,

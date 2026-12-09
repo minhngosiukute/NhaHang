@@ -1,4 +1,35 @@
-export type NavSection = 'dashboard' | 'rooms' | 'pos' | 'catalog' | 'invoices';
+export type NavSection = 'dashboard' | 'rooms' | 'pos' | 'catalog' | 'invoices' | 'users';
+
+export type UserRole = 'admin' | 'staff';
+
+export interface UserPermissions {
+  viewDashboard: boolean;
+  manageRooms: boolean;
+  managePos: boolean;
+  manageCatalog: boolean;
+  viewInvoices: boolean;
+  manageInvoices: boolean;
+  resetData: boolean;
+}
+
+export interface UserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  photoURL?: string;
+  role: UserRole;
+  isActive: boolean;
+  permissions: UserPermissions;
+}
+
+export interface UserInvite {
+  id: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  isActive: boolean;
+  permissions: UserPermissions;
+}
 
 export type RoomType = 'Standard' | 'Deluxe' | 'VIP';
 
