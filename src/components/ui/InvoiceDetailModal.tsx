@@ -116,28 +116,45 @@ export const InvoiceDetailModal: React.FC<InvoiceDetailModalProps> = ({
           ) : null}
         </div>
 
-        {/* Chi tiết tiền phòng */}
-        {invoice.roomAmount > 0 && (
+        {/* Chi tiết tiền phòng & phụ thu lưu trú */}
+        {(invoice.roomAmount > 0 || (invoice.surchargeAmount ?? 0) > 0) && (
           <div>
             <h4 className="text-xs font-semibold text-slate-500 mb-2">Chi tiết lưu trú</h4>
             <div className="border border-slate-200 rounded-lg divide-y divide-slate-100">
-              <div className="flex items-center justify-between px-4 py-3 text-sm">
-                <div>
-                  <span className="font-medium text-slate-900">
-                    Tiền phòng {invoice.roomNumber}
-                  </span>
-                  <span className="text-slate-500 ml-2">
-                    ({invoice.details.nights || 1} đêm ×{' '}
-                    <span className="tabular-nums">
-                      {formatVND(invoice.details.pricePerNight || invoice.roomAmount)}
+              {invoice.roomAmount > 0 && (
+                <div className="flex items-center justify-between px-4 py-3 text-sm">
+                  <div>
+                    <span className="font-medium text-slate-900">
+                      Tiền phòng {invoice.roomNumber}
                     </span>
-                    )
+                    <span className="text-slate-500 ml-2">
+                      ({invoice.details.nights || 1} đêm ×{' '}
+                      <span className="tabular-nums">
+                        {formatVND(invoice.details.pricePerNight || invoice.roomAmount)}
+                      </span>
+                      )
+                    </span>
+                  </div>
+                  <span className="font-semibold text-slate-900 font-mono tabular-nums">
+                    {formatVND(invoice.roomAmount)}
                   </span>
                 </div>
-                <span className="font-semibold text-slate-900 tabular-nums">
-                  {formatVND(invoice.roomAmount)}
-                </span>
-              </div>
+              )}
+              {(invoice.surchargeAmount ?? 0) > 0 && (
+                <div className="flex items-center justify-between gap-3 px-4 py-3 text-sm bg-amber-50/40">
+                  <div className="min-w-0">
+                    <div className="font-medium text-slate-900">Phụ thu lưu trú</div>
+                    {invoice.surchargeNote ? (
+                      <div className="text-xs text-slate-500 mt-0.5 break-words">
+                        {invoice.surchargeNote}
+                      </div>
+                    ) : null}
+                  </div>
+                  <span className="font-semibold text-amber-800 font-mono tabular-nums whitespace-nowrap shrink-0">
+                    {formatVND(invoice.surchargeAmount || 0)}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         )}

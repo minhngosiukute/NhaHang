@@ -507,6 +507,10 @@ export default function App() {
               {activeSection === 'rooms' && hasUserPermission(profile, 'manageRooms') && (
                 <RoomsView
                   rooms={store.state.rooms}
+                  hotelRules={store.state.hotelRules}
+                  canEditRules={isAdminUser}
+                  onUpdateHotelRules={store.updateHotelRules}
+                  onUpdateRoomStay={store.updateOccupiedRoomStay}
                   onCheckIn={store.checkInRoom}
                   onReserve={store.reserveRoom}
                   onCancelReservation={store.cancelReservation}

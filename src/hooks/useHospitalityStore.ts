@@ -27,6 +27,7 @@ import {
   ActivityLog,
   DiningTable,
   HospitalityState,
+  HotelRules,
   Ingredient,
   IngredientCategory,
   InventoryTransaction,
@@ -56,6 +57,7 @@ import {
   generateInvoiceCode,
   parseDateSafe,
 } from '../utils/format';
+import { DEFAULT_HOTEL_RULES, sanitizeHotelRules } from '../utils/hotelRules';
 import { hasUserPermission } from '../utils/permissions';
 
 const EMPTY_STATE: HospitalityState = {
@@ -67,6 +69,7 @@ const EMPTY_STATE: HospitalityState = {
   ingredients: [],
   suppliers: [],
   inventoryTransactions: [],
+  hotelRules: DEFAULT_HOTEL_RULES,
 };
 
 function roundQty(value: number): number {
@@ -115,7 +118,7 @@ function sanitizeCharges(charges: RoomRestaurantCharge[]): RoomRestaurantCharge[
 }
 
 function sanitizeStay(stay: RoomStay): RoomStay {
-  return {
+  const clean: RoomStay = {
     guestName: (String(stay.guestName || '').trim() || 'Khách lưu trú').slice(0, 120),
     phone: String(stay.phone || '').trim().slice(0, 30),
     cccd: String(stay.cccd || '').trim().slice(0, 30),
@@ -124,6 +127,20 @@ function sanitizeStay(stay: RoomStay): RoomStay {
     checkInAt: String(stay.checkInAt || new Date().toISOString()).slice(0, 40),
     charges: sanitizeCharges(stay.charges || []),
   };
+  if (stay.halfDayExtended === true) {
+    clean.halfDayExtended = true;
+  }
+  if (
+    typeof stay.surchargeAmount === 'number' &&
+    Number.isFinite(stay.surchargeAmount) &&
+    stay.surchargeAmount > 0
+  ) {
+    clean.surchargeAmount = Math.min(100_000_000, Math.round(stay.surchargeAmount));
+  }
+  if (stay.surchargeNote && stay.surchargeNote.trim()) {
+    clean.surchargeNote = stay.surchargeNote.trim().slice(0, 200);
+  }
+  return clean;
 }
 
 function sanitizeReservation(res: RoomReservation): RoomReservation {
@@ -255,12 +272,21 @@ function buildDatasetOps(
     if (typeof inv.details.pricePerNight === 'number') {
       details.pricePerNight = Math.max(0, Number(inv.details.pricePerNight));
     }
+    if (typeof inv.details.halfDayExtended === 'boolean') {
+      details.halfDayExtended = inv.details.halfDayExtended;
+    }
     if (inv.details.restaurantItems) {
       details.restaurantItems = sanitizeOrderItems(inv.details.restaurantItems);
     }
     if (inv.details.chargedTables) {
       details.chargedTables = sanitizeCharges(inv.details.chargedTables);
     }
+
+    const cleanSurcharge =
+      typeof inv.surchargeAmount === 'number' && inv.surchargeAmount > 0
+        ? Math.min(100_000_000, Math.round(inv.surchargeAmount))
+        : 0;
+    const cleanSurchargeNote = inv.surchargeNote?.trim().slice(0, 200) || '';
 
     ops.push((batch) =>
       batch.set(doc(db, 'invoices', inv.id), {
@@ -273,6 +299,8 @@ function buildDatasetOps(
         paymentMethod: inv.paymentMethod,
         roomAmount: Math.max(0, Number(inv.roomAmount)),
         restaurantAmount: Math.max(0, Number(inv.restaurantAmount)),
+        ...(cleanSurcharge > 0 ? { surchargeAmount: cleanSurcharge } : {}),
+        ...(cleanSurchargeNote ? { surchargeNote: cleanSurchargeNote } : {}),
         totalAmount: Math.max(0, Number(inv.totalAmount)),
         details,
         createdAt: serverTimestamp(),
@@ -666,6 +694,7 @@ export function useHospitalityStore(
         ingredients: !canReadIngredients,
         suppliers: !canReadSuppliers,
         inventoryTransactions: !canReadInventoryTransactions,
+        hotelRules: false,
       };
 
       const checkAllReady = () => {
@@ -677,11 +706,27 @@ export function useHospitalityStore(
           readyFlags.activities &&
           readyFlags.ingredients &&
           readyFlags.suppliers &&
-          readyFlags.inventoryTransactions
+          readyFlags.inventoryTransactions &&
+          readyFlags.hotelRules
         ) {
           setLoading(false);
         }
       };
+
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'settings', 'hotelRules'),
+          (snap) => {
+            const hotelRules = snap.exists()
+              ? sanitizeHotelRules(snap.data() as Partial<HotelRules>)
+              : DEFAULT_HOTEL_RULES;
+            setState((prev) => ({ ...prev, hotelRules }));
+            readyFlags.hotelRules = true;
+            checkAllReady();
+          },
+          (err) => captureSnapshotError(err, 'settings/hotelRules', OperationType.GET)
+        )
+      );
 
       if (canReadRooms) {
         unsubs.push(
@@ -805,6 +850,10 @@ export function useHospitalityStore(
                     paymentMethod: data.paymentMethod,
                     roomAmount: Number(data.roomAmount) || 0,
                     restaurantAmount: Number(data.restaurantAmount) || 0,
+                    ...(typeof data.surchargeAmount === 'number'
+                      ? { surchargeAmount: Number(data.surchargeAmount) }
+                      : {}),
+                    ...(data.surchargeNote ? { surchargeNote: String(data.surchargeNote) } : {}),
                     totalAmount: Number(data.totalAmount) || 0,
                     details: data.details || {},
                     ...(data.createdByUid ? { createdByUid: String(data.createdByUid) } : {}),
@@ -1177,9 +1226,75 @@ export function useHospitalityStore(
     }
   };
 
+  const updateHotelRules = async (rules: HotelRules) => {
+    if (!uid) return;
+    const clean = sanitizeHotelRules(rules);
+    const actor = resolveActorInfo(profile, uid);
+    const validActorUid = /^[a-zA-Z0-9_-]+$/.test(actor.uid) ? actor.uid : undefined;
+    const ref = doc(db, 'settings', 'hotelRules');
+    try {
+      const existingSnap = await getDoc(ref);
+      if (existingSnap.exists()) {
+        await updateDoc(ref, {
+          ...clean,
+          ...(validActorUid ? { updatedByUid: validActorUid } : {}),
+          updatedByName: actor.name,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(ref, {
+          ownerId: uid,
+          ...clean,
+          ...(validActorUid ? { updatedByUid: validActorUid } : {}),
+          updatedByName: actor.name,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'settings/hotelRules');
+    }
+  };
+
+  const updateOccupiedRoomStay = async (
+    roomId: string,
+    updates: {
+      nights?: number;
+      halfDayExtended?: boolean;
+      surchargeAmount?: number;
+      surchargeNote?: string;
+    }
+  ) => {
+    if (!uid) return;
+    const room = state.rooms.find((r) => r.id === roomId);
+    if (!room || room.status !== 'occupied' || !room.stay) return;
+
+    const nextStay = sanitizeStay({
+      ...room.stay,
+      ...(updates.nights !== undefined ? { nights: updates.nights } : {}),
+      ...(updates.halfDayExtended !== undefined
+        ? { halfDayExtended: updates.halfDayExtended }
+        : {}),
+      ...(updates.surchargeAmount !== undefined
+        ? { surchargeAmount: updates.surchargeAmount }
+        : {}),
+      ...(updates.surchargeNote !== undefined ? { surchargeNote: updates.surchargeNote } : {}),
+    });
+
+    try {
+      await updateDoc(doc(db, 'rooms', roomId), {
+        stay: nextStay,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `rooms/${roomId}`);
+    }
+  };
+
   const checkOutRoom = async (
     roomId: string,
-    paymentMethod: PaymentMethod
+    paymentMethod: PaymentMethod,
+    surchargeOverride?: { surchargeAmount?: number; surchargeNote?: string }
   ): Promise<Invoice | null> => {
     if (!uid) return null;
     const room = state.rooms.find((r) => r.id === roomId);
@@ -1189,7 +1304,17 @@ export function useHospitalityStore(
     const stay = room.stay;
     const roomAmount = stay.nights * room.pricePerNight;
     const restaurantAmount = stay.charges.reduce((sum, c) => sum + c.totalAmount, 0);
-    const totalAmount = roomAmount + restaurantAmount;
+    const rawSurcharge =
+      surchargeOverride?.surchargeAmount !== undefined
+        ? surchargeOverride.surchargeAmount
+        : (stay.surchargeAmount ?? 0);
+    const surchargeAmount = Math.max(0, Math.min(100_000_000, Math.round(Number(rawSurcharge) || 0)));
+    const rawNote =
+      surchargeOverride?.surchargeNote !== undefined
+        ? surchargeOverride.surchargeNote
+        : stay.surchargeNote;
+    const surchargeNote = (rawNote || '').trim().slice(0, 200);
+    const totalAmount = roomAmount + restaurantAmount + surchargeAmount;
     const source = restaurantAmount > 0 ? 'combo' : 'room';
 
     const invId = generateId('inv');
@@ -1198,6 +1323,7 @@ export function useHospitalityStore(
     const detailsObj: Invoice['details'] = {
       nights: Math.max(1, Math.round(stay.nights)),
       pricePerNight: Math.max(0, Number(room.pricePerNight)),
+      ...(stay.halfDayExtended ? { halfDayExtended: true } : {}),
       ...(stay.charges.length > 0 ? { chargedTables: sanitizeCharges(stay.charges) } : {}),
     };
 
@@ -1214,6 +1340,8 @@ export function useHospitalityStore(
       paymentMethod,
       roomAmount,
       restaurantAmount,
+      ...(surchargeAmount > 0 ? { surchargeAmount } : {}),
+      ...(surchargeNote && surchargeAmount > 0 ? { surchargeNote } : {}),
       totalAmount,
       details: detailsObj,
       ...(validActorUid ? { createdByUid: validActorUid } : {}),
@@ -1239,6 +1367,8 @@ export function useHospitalityStore(
       paymentMethod: invoice.paymentMethod,
       roomAmount: invoice.roomAmount,
       restaurantAmount: invoice.restaurantAmount,
+      ...(surchargeAmount > 0 ? { surchargeAmount } : {}),
+      ...(surchargeNote && surchargeAmount > 0 ? { surchargeNote } : {}),
       totalAmount: invoice.totalAmount,
       details: detailsObj,
       ...(validActorUid ? { createdByUid: validActorUid } : {}),
@@ -1265,6 +1395,7 @@ export function useHospitalityStore(
       return invoice;
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'invoices');
+      return null;
     }
   };
 
@@ -2403,6 +2534,8 @@ export function useHospitalityStore(
     loading,
     resetSeedData,
     clearTransactionData,
+    updateHotelRules,
+    updateOccupiedRoomStay,
     checkInRoom,
     reserveRoom,
     cancelReservation,

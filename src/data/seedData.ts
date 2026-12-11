@@ -9,6 +9,7 @@ import {
   Supplier,
 } from '../types';
 import { Invoice } from '../types';
+import { DEFAULT_HOTEL_RULES } from '../utils/hotelRules';
 
 function daysAgoIso(daysAgo: number, hour: number, minute = 0): string {
   const d = new Date();
@@ -798,6 +799,7 @@ export function createSeedData(): HospitalityState {
     ingredients,
     suppliers,
     inventoryTransactions,
+    hotelRules: DEFAULT_HOTEL_RULES,
   };
 }
 
@@ -1348,6 +1350,7 @@ export function createCleanCatalogData(): HospitalityState {
     ingredients: [],
     suppliers: [],
     inventoryTransactions: [],
+    hotelRules: DEFAULT_HOTEL_RULES,
   };
 }
 

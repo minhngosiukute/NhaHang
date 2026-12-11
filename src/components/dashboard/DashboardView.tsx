@@ -16,10 +16,10 @@ import {
   formatTimeVN,
   formatVND,
   getDateKey,
-  getExpectedCheckOutDate,
   getLocalDateKeyFromValue,
   parseDateSafe,
 } from '../../utils/format';
+import { getStayCheckOutDeadline } from '../../utils/hotelRules';
 
 interface DashboardViewProps {
   state: HospitalityState;
@@ -117,7 +117,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
       (inv) => getLocalDateKeyFromValue(inv.paidAt) === selectedDateKey
     );
     const dayRevenue = selectedInvoices.reduce((sum, inv) => sum + inv.totalAmount, 0);
-    const dayHotelRevenue = selectedInvoices.reduce((sum, inv) => sum + inv.roomAmount, 0);
+    const dayHotelRevenue = selectedInvoices.reduce(
+      (sum, inv) => sum + inv.roomAmount + (inv.surchargeAmount ?? 0),
+      0
+    );
     const dayRestaurantRevenue = selectedInvoices.reduce(
       (sum, inv) => sum + inv.restaurantAmount,
       0
@@ -140,7 +143,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
     const expectedCheckOuts = occupiedRooms.filter((r) => {
       if (!r.stay) return false;
       const expectedKey = getLocalDateKeyFromValue(
-        getExpectedCheckOutDate(r.stay.checkInAt, r.stay.nights)
+        getStayCheckOutDeadline(r.stay, state.hotelRules)
       );
       if (!expectedKey) return false;
       return isToday ? expectedKey <= selectedDateKey : expectedKey === selectedDateKey;
@@ -161,7 +164,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
       servingSubtotal,
       expectedCheckOuts,
     };
-  }, [state.invoices, state.rooms, state.tables, selectedDateKey, isToday]);
+  }, [state.invoices, state.rooms, state.tables, state.hotelRules, selectedDateKey, isToday]);
 
   // 7-day comparison data ending on selectedDate
   const chartDays = useMemo(() => {
@@ -189,7 +192,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
         (inv) => getLocalDateKeyFromValue(inv.paidAt) === key
       );
 
-      const hotel = dayInvoices.reduce((s, inv) => s + inv.roomAmount, 0);
+      const hotel = dayInvoices.reduce(
+        (s, inv) => s + inv.roomAmount + (inv.surchargeAmount ?? 0),
+        0
+      );
       const restaurant = dayInvoices.reduce((s, inv) => s + inv.restaurantAmount, 0);
 
       days.push({

@@ -372,9 +372,9 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
                 <th className="text-left font-semibold px-5 py-3.5 whitespace-nowrap">Mã hóa đơn</th>
                 <th className="text-left font-semibold px-4 py-3.5 whitespace-nowrap">Nguồn</th>
                 <th className="text-left font-semibold px-4 py-3.5 whitespace-nowrap">Tên khách / Bàn</th>
-                <th className="text-left font-semibold px-4 py-3.5 whitespace-nowrap">Người lập</th>
-                <th className="text-left font-semibold px-4 py-3.5 whitespace-nowrap">Thời gian thanh toán</th>
-                <th className="text-left font-semibold px-4 py-3.5 whitespace-nowrap">Phương thức</th>
+                  {/*<th className="text-left font-semibold px-4 py-3.5 whitespace-nowrap">Người lập</th> */}
+                 {/*<th className="text-left font-semibold px-4 py-3.5 whitespace-nowrap">Thời gian thanh toán</th>
+                <th className="text-left font-semibold px-4 py-3.5 whitespace-nowrap">Phương thức</th> */}
                 <th className="text-right font-semibold px-4 py-3.5 whitespace-nowrap">Tổng tiền</th>
                 <th className="text-right font-semibold px-5 py-3.5 whitespace-nowrap">Thao tác</th>
               </tr>
@@ -416,7 +416,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
                         </span>
                       ) : null}
                     </td>
-                    <td className="px-4 py-3.5">
+                     {/*<td className="px-4 py-3.5">
                       {inv.createdByName ? (
                         <div>
                           <div className="text-xs font-semibold text-slate-800 whitespace-nowrap">
@@ -442,13 +442,13 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({
                           Sửa bởi: {inv.updatedByName}
                         </div>
                       ) : null}
-                    </td>
-                    <td className="px-4 py-3.5 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                    </td> */}
+                    {/* <td className="px-4 py-3.5 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
                       {formatDateTimeVN(inv.paidAt)}
                     </td>
                     <td className="px-4 py-3.5 text-slate-700 whitespace-nowrap">
                       {inv.paymentMethod === 'cash' ? 'Tiền mặt' : 'Chuyển khoản'}
-                    </td>
+                    </td> */}
                     <td className="px-4 py-3.5 text-right font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
                       {formatVND(inv.totalAmount)}
                     </td>

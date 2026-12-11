@@ -217,17 +217,56 @@ service cloud.firestore {
         );
     }
 
+    function isValidTimeString(t) {
+      return t is string && t.size() == 5 && t.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$');
+    }
+
+    function isValidHotelRules(data) {
+      return data.keys().hasAll([
+          'ownerId', 'checkInTime', 'checkOutTime', 'halfDayCutoffTime',
+          'halfDaySurchargePercent', 'lateTier1EndTime', 'lateTier1Percent',
+          'lateTier2EndTime', 'lateTier2Percent', 'lateTier3Percent',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'checkInTime', 'checkOutTime', 'halfDayCutoffTime',
+          'halfDaySurchargePercent', 'lateTier1EndTime', 'lateTier1Percent',
+          'lateTier2EndTime', 'lateTier2Percent', 'lateTier3Percent',
+          'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && isValidTimeString(data.checkInTime)
+        && isValidTimeString(data.checkOutTime)
+        && isValidTimeString(data.halfDayCutoffTime)
+        && data.halfDaySurchargePercent is number && data.halfDaySurchargePercent >= 0 && data.halfDaySurchargePercent <= 500
+        && isValidTimeString(data.lateTier1EndTime)
+        && data.lateTier1Percent is number && data.lateTier1Percent >= 0 && data.lateTier1Percent <= 500
+        && isValidTimeString(data.lateTier2EndTime)
+        && data.lateTier2Percent is number && data.lateTier2Percent >= 0 && data.lateTier2Percent <= 500
+        && data.lateTier3Percent is number && data.lateTier3Percent >= 0 && data.lateTier3Percent <= 500
+        && (!('updatedByUid' in data) || (data.updatedByUid is string && isValidId(data.updatedByUid)))
+        && (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 120))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidStay(stay) {
       return stay is map
         && stay.keys().hasAll(['guestName', 'phone', 'cccd', 'guestCount', 'nights', 'checkInAt', 'charges'])
-        && stay.keys().hasOnly(['guestName', 'phone', 'cccd', 'guestCount', 'nights', 'checkInAt', 'charges'])
+        && stay.keys().hasOnly([
+          'guestName', 'phone', 'cccd', 'guestCount', 'nights', 'checkInAt', 'charges',
+          'halfDayExtended', 'surchargeAmount', 'surchargeNote'
+        ])
         && stay.guestName is string && stay.guestName.size() >= 1 && stay.guestName.size() <= 120
         && stay.phone is string && stay.phone.size() <= 30
         && stay.cccd is string && stay.cccd.size() <= 30
         && stay.guestCount is int && stay.guestCount >= 1 && stay.guestCount <= 20
         && stay.nights is int && stay.nights >= 1 && stay.nights <= 365
         && stay.checkInAt is string && stay.checkInAt.size() >= 10 && stay.checkInAt.size() <= 40
-        && isValidChargesList(stay.charges);
+        && isValidChargesList(stay.charges)
+        && (!('halfDayExtended' in stay) || stay.halfDayExtended is bool)
+        && (!('surchargeAmount' in stay) || (stay.surchargeAmount is number && stay.surchargeAmount >= 0 && stay.surchargeAmount <= 100000000))
+        && (!('surchargeNote' in stay) || (stay.surchargeNote is string && stay.surchargeNote.size() <= 200));
     }
 
     function isValidReservation(res) {
@@ -303,9 +342,10 @@ service cloud.firestore {
 
     function isValidInvoiceDetails(details) {
       return details is map
-        && details.keys().hasOnly(['nights', 'pricePerNight', 'restaurantItems', 'chargedTables'])
+        && details.keys().hasOnly(['nights', 'pricePerNight', 'halfDayExtended', 'restaurantItems', 'chargedTables'])
         && (!('nights' in details) || (details.nights is int && details.nights >= 1 && details.nights <= 365))
         && (!('pricePerNight' in details) || (details.pricePerNight is number && details.pricePerNight >= 0))
+        && (!('halfDayExtended' in details) || details.halfDayExtended is bool)
         && (!('restaurantItems' in details) || isValidOrderItemsList(details.restaurantItems))
         && (!('chargedTables' in details) || isValidChargesList(details.chargedTables));
     }
@@ -317,7 +357,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'code', 'source', 'customerOrTable', 'roomNumber', 'paidAt',
-          'paymentMethod', 'roomAmount', 'restaurantAmount', 'totalAmount', 'details',
+          'paymentMethod', 'roomAmount', 'restaurantAmount', 'surchargeAmount', 'surchargeNote',
+          'totalAmount', 'details',
           'createdByUid', 'createdByName', 'createdByEmail', 'createdByRole', 'updatedByName',
           'createdAt', 'updatedAt'
         ])
@@ -330,6 +371,8 @@ service cloud.firestore {
         && data.paymentMethod in ['cash', 'transfer']
         && data.roomAmount is number && data.roomAmount >= 0
         && data.restaurantAmount is number && data.restaurantAmount >= 0
+        && (!('surchargeAmount' in data) || (data.surchargeAmount is number && data.surchargeAmount >= 0 && data.surchargeAmount <= 100000000))
+        && (!('surchargeNote' in data) || (data.surchargeNote is string && data.surchargeNote.size() <= 200))
         && data.totalAmount is number && data.totalAmount >= 0
         && isValidInvoiceDetails(data.details)
         && (!('createdByUid' in data) || (data.createdByUid is string && isValidId(data.createdByUid)))
@@ -964,6 +1007,35 @@ service cloud.firestore {
       allow update: if false;
       allow delete: if isValidId(transactionId)
         && ((isActiveUser() && hasPermission('resetData')) || canCustomOperate());
+    }
+
+    match /settings/{settingId} {
+      allow get: if settingId == 'hotelRules' && (isActiveUser() || canCustomOperate());
+      allow list: if false;
+      allow create: if settingId == 'hotelRules'
+        && isValidHotelRules(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().ownerId == request.auth.uid)
+          || (canCustomOperate() && isValidCustomAdminRef(incoming().ownerId))
+        );
+      allow update: if settingId == 'hotelRules'
+        && isValidHotelRules(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'checkInTime', 'checkOutTime', 'halfDayCutoffTime',
+          'halfDaySurchargePercent', 'lateTier1EndTime', 'lateTier1Percent',
+          'lateTier2EndTime', 'lateTier2Percent', 'lateTier3Percent',
+          'updatedByUid', 'updatedByName', 'updatedAt'
+        ])
+        && (
+          isAdmin()
+          || (canCustomOperate() && 'updatedByUid' in incoming() && isValidCustomAdminRef(incoming().updatedByUid))
+        );
+      allow delete: if false;
     }
   }
 }

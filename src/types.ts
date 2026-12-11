@@ -71,6 +71,18 @@ export interface RoomRestaurantCharge {
   chargedAt: string;
 }
 
+export interface HotelRules {
+  checkInTime: string;
+  checkOutTime: string;
+  halfDayCutoffTime: string;
+  halfDaySurchargePercent: number;
+  lateTier1EndTime: string;
+  lateTier1Percent: number;
+  lateTier2EndTime: string;
+  lateTier2Percent: number;
+  lateTier3Percent: number;
+}
+
 export interface RoomStay {
   guestName: string;
   phone: string;
@@ -79,6 +91,9 @@ export interface RoomStay {
   nights: number;
   checkInAt: string;
   charges: RoomRestaurantCharge[];
+  halfDayExtended?: boolean;
+  surchargeAmount?: number;
+  surchargeNote?: string;
 }
 
 export interface RoomReservation {
@@ -135,10 +150,13 @@ export interface Invoice {
   paymentMethod: PaymentMethod;
   roomAmount: number;
   restaurantAmount: number;
+  surchargeAmount?: number;
+  surchargeNote?: string;
   totalAmount: number;
   details: {
     nights?: number;
     pricePerNight?: number;
+    halfDayExtended?: boolean;
     restaurantItems?: OrderItem[];
     chargedTables?: RoomRestaurantCharge[];
   };
@@ -256,6 +274,7 @@ export interface HospitalityState {
   ingredients: Ingredient[];
   suppliers: Supplier[];
   inventoryTransactions: InventoryTransaction[];
+  hotelRules: HotelRules;
 }
 
 export interface ToastMessage {

@@ -1,15 +1,22 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   BedDouble,
   CalendarCheck2,
   CheckCircle2,
+  Clock,
   CreditCard,
+  Minus,
+  Plus,
+  RotateCcw,
+  SlidersHorizontal,
   Sparkles,
   UserCheck,
   Utensils,
   Wallet,
 } from 'lucide-react';
 import {
+  HotelRules,
   Invoice,
   PaymentMethod,
   Room,
@@ -19,13 +26,30 @@ import {
   formatDateTimeVN,
   formatDateVN,
   formatVND,
-  getExpectedCheckOutDate,
 } from '../../utils/format';
+import {
+  DEFAULT_HOTEL_RULES,
+  getStayTimingStatus,
+  getSuggestedSurcharge,
+  sanitizeHotelRules,
+} from '../../utils/hotelRules';
 import { BankTransferQR } from '../ui/BankTransferQR';
 import { Modal } from '../ui/Modal';
 
 interface RoomsViewProps {
   rooms: Room[];
+  hotelRules: HotelRules;
+  canEditRules?: boolean;
+  onUpdateHotelRules: (rules: HotelRules) => Promise<void>;
+  onUpdateRoomStay: (
+    roomId: string,
+    updates: {
+      nights?: number;
+      halfDayExtended?: boolean;
+      surchargeAmount?: number;
+      surchargeNote?: string;
+    }
+  ) => Promise<void>;
   onCheckIn: (
     roomId: string,
     payload: {
@@ -48,7 +72,11 @@ interface RoomsViewProps {
     }
   ) => void;
   onCancelReservation: (roomId: string) => void;
-  onCheckOut: (roomId: string, method: PaymentMethod) => Promise<Invoice | null>;
+  onCheckOut: (
+    roomId: string,
+    method: PaymentMethod,
+    surchargeOverride?: { surchargeAmount?: number; surchargeNote?: string }
+  ) => Promise<Invoice | null>;
   onCompleteCleaning: (roomId: string) => void;
   onShowToast: (
     type: 'success' | 'error' | 'info' | 'warning',
@@ -95,6 +123,10 @@ const STATUS_META: Record<
 
 export const RoomsView: React.FC<RoomsViewProps> = ({
   rooms,
+  hotelRules,
+  canEditRules = false,
+  onUpdateHotelRules,
+  onUpdateRoomStay,
   onCheckIn,
   onReserve,
   onCancelReservation,
@@ -107,6 +139,15 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<'all' | RoomStatus>('all');
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
 
+  // Real-time clock ticker for occupied room deadlines
+  const [nowTs, setNowTs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      setNowTs(Date.now());
+    }, 15_000);
+    return () => window.clearInterval(intervalId);
+  }, []);
+
   // Check-in / Reserve modal state
   const [modalMode, setModalMode] = useState<'checkin' | 'reserve'>('checkin');
   const [guestName, setGuestName] = useState('');
@@ -117,8 +158,19 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   const [reserveNote, setReserveNote] = useState('');
   const [formError, setFormError] = useState('');
 
-  // Check-out payment method
+  // Occupied stay surcharge & checkout state
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
+  const [surchargeAmountInput, setSurchargeAmountInput] = useState('0');
+  const [surchargeNoteInput, setSurchargeNoteInput] = useState('');
+  const [surchargeDirty, setSurchargeDirty] = useState(false);
+  const [savingStayUpdate, setSavingStayUpdate] = useState(false);
+  const [checkingOut, setCheckingOut] = useState(false);
+
+  // Hotel Rules settings modal state
+  const [rulesModalOpen, setRulesModalOpen] = useState(false);
+  const [draftRules, setDraftRules] = useState<HotelRules>(hotelRules);
+  const [rulesError, setRulesError] = useState('');
+  const [savingRules, setSavingRules] = useState(false);
 
   const floors = useMemo(() => {
     const unique = Array.from(new Set(rooms.map((r) => r.floor))).sort((a, b) => a - b);
@@ -150,10 +202,50 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
     [rooms, selectedRoomId]
   );
 
+  const openRulesModal = () => {
+    setDraftRules(hotelRules);
+    setRulesError('');
+    setRulesModalOpen(true);
+  };
+
+  const handleSaveRules = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEditRules) return;
+
+    const normalized = sanitizeHotelRules(draftRules);
+    if (normalized.lateTier1EndTime < normalized.checkOutTime) {
+      setRulesError('Mốc trả muộn 1 phải sau hoặc bằng giờ check-out chuẩn.');
+      return;
+    }
+    if (normalized.lateTier2EndTime < normalized.lateTier1EndTime) {
+      setRulesError('Mốc trả muộn 2 phải sau hoặc bằng mốc trả muộn 1.');
+      return;
+    }
+
+    setSavingRules(true);
+    setRulesError('');
+    try {
+      await onUpdateHotelRules(normalized);
+      onShowToast(
+        'success',
+        'Đã lưu quy định giờ & phụ phí lưu trú',
+        `Check-in ${normalized.checkInTime} · Check-out ${normalized.checkOutTime} · Nửa ngày ${normalized.halfDayCutoffTime} (${normalized.halfDaySurchargePercent}%)`
+      );
+      setRulesModalOpen(false);
+    } catch {
+      setRulesError('Không thể lưu cấu hình lên hệ thống, vui lòng thử lại.');
+    } finally {
+      setSavingRules(false);
+    }
+  };
+
   const openRoomModal = (room: Room) => {
+    const currentNow = Date.now();
+    setNowTs(currentNow);
     setSelectedRoomId(room.id);
     setFormError('');
     setPaymentMethod('cash');
+    setSurchargeDirty(false);
 
     if (room.status === 'available') {
       setModalMode('checkin');
@@ -171,12 +263,135 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       setGuestCount(room.reservation.guestCount);
       setNights(room.reservation.nights);
       setReserveNote(room.reservation.note || '');
+    } else if (room.status === 'occupied' && room.stay) {
+      const suggested = getSuggestedSurcharge(
+        room.stay,
+        room.pricePerNight,
+        hotelRules,
+        currentNow
+      );
+      const savedAmount = room.stay.surchargeAmount ?? 0;
+      const savedNote = room.stay.surchargeNote ?? '';
+      if (savedAmount > 0 || savedNote) {
+        setSurchargeAmountInput(String(savedAmount));
+        setSurchargeNoteInput(savedNote);
+      } else if (suggested.amount > 0) {
+        setSurchargeAmountInput(String(suggested.amount));
+        setSurchargeNoteInput(suggested.note);
+      } else {
+        setSurchargeAmountInput('0');
+        setSurchargeNoteInput('');
+      }
     }
   };
 
   const closeModal = () => {
     setSelectedRoomId(null);
     setFormError('');
+    setSurchargeDirty(false);
+  };
+
+  const handleAdjustNights = async (delta: number) => {
+    if (!selectedRoom || selectedRoom.status !== 'occupied' || !selectedRoom.stay) return;
+    const nextNights = Math.max(1, Math.min(365, selectedRoom.stay.nights + delta));
+    if (nextNights === selectedRoom.stay.nights) return;
+
+    setSavingStayUpdate(true);
+    try {
+      await onUpdateRoomStay(selectedRoom.id, { nights: nextNights });
+      if (!surchargeDirty && !(selectedRoom.stay.surchargeAmount && selectedRoom.stay.surchargeAmount > 0)) {
+        const nextSuggested = getSuggestedSurcharge(
+          { ...selectedRoom.stay, nights: nextNights },
+          selectedRoom.pricePerNight,
+          hotelRules,
+          Date.now()
+        );
+        setSurchargeAmountInput(String(nextSuggested.amount));
+        setSurchargeNoteInput(nextSuggested.note);
+      }
+      onShowToast(
+        'info',
+        `Đã cập nhật Phòng ${selectedRoom.number}`,
+        `Số đêm lưu trú hiện tại: ${nextNights} đêm`
+      );
+    } finally {
+      setSavingStayUpdate(false);
+    }
+  };
+
+  const handleToggleHalfDayExtension = async () => {
+    if (!selectedRoom || selectedRoom.status !== 'occupied' || !selectedRoom.stay) return;
+    const stay = selectedRoom.stay;
+    const enabling = !stay.halfDayExtended;
+    const halfDayFee = Math.round(
+      (selectedRoom.pricePerNight * hotelRules.halfDaySurchargePercent) / 100
+    );
+    const halfDayNote = `Gia hạn nửa ngày đến ${hotelRules.halfDayCutoffTime} (${hotelRules.halfDaySurchargePercent}%)`;
+
+    setSavingStayUpdate(true);
+    try {
+      if (enabling) {
+        setSurchargeAmountInput(String(halfDayFee));
+        setSurchargeNoteInput(halfDayNote);
+        setSurchargeDirty(false);
+        await onUpdateRoomStay(selectedRoom.id, {
+          halfDayExtended: true,
+          surchargeAmount: halfDayFee,
+          surchargeNote: halfDayNote,
+        });
+        onShowToast(
+          'success',
+          `Đã gia hạn nửa ngày Phòng ${selectedRoom.number}`,
+          `Mốc trả phòng dời sang ${hotelRules.halfDayCutoffTime} · Phụ thu ${formatVND(halfDayFee)}`
+        );
+      } else {
+        const recomputed = getSuggestedSurcharge(
+          { ...stay, halfDayExtended: false },
+          selectedRoom.pricePerNight,
+          hotelRules,
+          Date.now()
+        );
+        setSurchargeAmountInput(String(recomputed.amount));
+        setSurchargeNoteInput(recomputed.note);
+        setSurchargeDirty(false);
+        await onUpdateRoomStay(selectedRoom.id, {
+          halfDayExtended: false,
+          surchargeAmount: 0,
+          surchargeNote: '',
+        });
+        onShowToast(
+          'info',
+          `Đã hủy gia hạn nửa ngày Phòng ${selectedRoom.number}`,
+          `Mốc trả phòng trở về ${hotelRules.checkOutTime}`
+        );
+      }
+    } finally {
+      setSavingStayUpdate(false);
+    }
+  };
+
+  const handleSaveManualSurcharge = async () => {
+    if (!selectedRoom || selectedRoom.status !== 'occupied' || !selectedRoom.stay) return;
+    const parsedAmount = Math.max(0, Math.min(100_000_000, Math.round(Number(surchargeAmountInput) || 0)));
+    const cleanNote = parsedAmount > 0 ? surchargeNoteInput.trim().slice(0, 200) : '';
+
+    setSavingStayUpdate(true);
+    try {
+      await onUpdateRoomStay(selectedRoom.id, {
+        surchargeAmount: parsedAmount,
+        surchargeNote: cleanNote,
+      });
+      setSurchargeAmountInput(String(parsedAmount));
+      setSurchargeNoteInput(cleanNote);
+      setSurchargeDirty(false);
+      onShowToast(
+        'success',
+        `Đã lưu phụ thu Phòng ${selectedRoom.number}`,
+        parsedAmount > 0 ? `Phụ thu: ${formatVND(parsedAmount)}` : 'Đã xóa phụ thu lưu trú'
+      );
+    } finally {
+      setSavingStayUpdate(false);
+    }
   };
 
   const handleCheckInSubmit = (e: React.FormEvent) => {
@@ -235,17 +450,31 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
   };
 
   const handleCheckOutSubmit = async () => {
-    if (!selectedRoom) return;
+    if (!selectedRoom || checkingOut) return;
     const roomNumber = selectedRoom.number;
-    const invoice = await onCheckOut(selectedRoom.id, paymentMethod);
-    closeModal();
-    if (invoice) {
-      onShowToast(
-        'success',
-        `Thanh toán & Check-out Phòng ${roomNumber} thành công`,
-        `Hóa đơn ${invoice.code} · ${formatVND(invoice.totalAmount)} · Phòng chuyển sang Đang dọn dẹp.`
-      );
-      onOpenInvoice(invoice);
+    const parsedSurcharge = Math.max(
+      0,
+      Math.min(100_000_000, Math.round(Number(surchargeAmountInput) || 0))
+    );
+    const cleanNote = parsedSurcharge > 0 ? surchargeNoteInput.trim().slice(0, 200) : '';
+
+    setCheckingOut(true);
+    try {
+      const invoice = await onCheckOut(selectedRoom.id, paymentMethod, {
+        surchargeAmount: parsedSurcharge,
+        surchargeNote: cleanNote,
+      });
+      closeModal();
+      if (invoice) {
+        onShowToast(
+          'success',
+          `Thanh toán & Check-out Phòng ${roomNumber} thành công`,
+          `Hóa đơn ${invoice.code} · ${formatVND(invoice.totalAmount)} · Phòng chuyển sang Đang dọn dẹp.`
+        );
+        onOpenInvoice(invoice);
+      }
+    } finally {
+      setCheckingOut(false);
     }
   };
 
@@ -262,66 +491,77 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Filter Toolbar */}
-      <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 sm:gap-4">
-        {/* Floor filter */}
-        <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-lg overflow-x-auto no-scrollbar">
-          <button
-            type="button"
-            onClick={() => setFloorFilter('all')}
-            className={`min-h-[36px] px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              floorFilter === 'all'
-                ? 'bg-white text-slate-900 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Tất cả tầng
-          </button>
-          {floors.map((floor) => (
+      {/* Filter Toolbar + Rules Settings Button */}
+      <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3 sm:gap-4">
+        <div className="flex flex-col lg:flex-row lg:items-center gap-3 flex-1 min-w-0">
+          {/* Floor filter */}
+          <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-lg overflow-x-auto no-scrollbar shrink-0">
             <button
-              key={floor}
               type="button"
-              onClick={() => setFloorFilter(floor)}
+              onClick={() => setFloorFilter('all')}
               className={`min-h-[36px] px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                floorFilter === floor
+                floorFilter === 'all'
                   ? 'bg-white text-slate-900 shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Tầng {floor}
+              Tất cả tầng
             </button>
-          ))}
-        </div>
-
-        {/* Status filter */}
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
-          {(
-            [
-              { key: 'all', label: 'Tất cả' },
-              { key: 'available', label: 'Trống' },
-              { key: 'occupied', label: 'Đang ở' },
-              { key: 'reserved', label: 'Đã đặt trước' },
-              { key: 'cleaning', label: 'Đang dọn dẹp' },
-            ] as const
-          ).map((item) => {
-            const count = statusCounts[item.key];
-            const active = statusFilter === item.key;
-            return (
+            {floors.map((floor) => (
               <button
-                key={item.key}
+                key={floor}
                 type="button"
-                onClick={() => setStatusFilter(item.key)}
-                className={`min-h-[40px] px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 tabular-nums ${
-                  active
-                    ? 'bg-teal-700 text-white border-teal-700'
-                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'
+                onClick={() => setFloorFilter(floor)}
+                className={`min-h-[36px] px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  floorFilter === floor
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {item.label} ({count})
+                Tầng {floor}
               </button>
-            );
-          })}
+            ))}
+          </div>
+
+          {/* Status filter */}
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+            {(
+              [
+                { key: 'all', label: 'Tất cả' },
+                { key: 'available', label: 'Trống' },
+                { key: 'occupied', label: 'Đang ở' },
+                { key: 'reserved', label: 'Đã đặt trước' },
+                { key: 'cleaning', label: 'Đang dọn dẹp' },
+              ] as const
+            ).map((item) => {
+              const count = statusCounts[item.key];
+              const active = statusFilter === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setStatusFilter(item.key)}
+                  className={`min-h-[40px] px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                    active
+                      ? 'bg-teal-700 text-white border-teal-700'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'
+                  }`}
+                >
+                  {item.label} ({count})
+                </button>
+              );
+            })}
+          </div>
         </div>
+
+        <button
+          type="button"
+          onClick={openRulesModal}
+          className="min-h-[40px] inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-lg hover:bg-slate-100 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+          <span>{canEditRules ? 'Cài đặt giờ & phụ phí' : 'Quy định giờ & phụ phí'}</span>
+        </button>
       </div>
 
       {/* Room Cards Grid */}
@@ -349,13 +589,23 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
             const StatusIcon = meta.Icon;
             const restaurantDebt =
               room.stay?.charges.reduce((sum, c) => sum + c.totalAmount, 0) || 0;
+            const timing =
+              room.status === 'occupied' && room.stay
+                ? getStayTimingStatus(room.stay, hotelRules, nowTs)
+                : null;
+            const cardBorderClass =
+              timing?.status === 'overdue'
+                ? 'bg-white border-red-300 hover:border-red-500'
+                : timing?.status === 'approaching'
+                  ? 'bg-white border-amber-300 hover:border-amber-500'
+                  : meta.cardClass;
 
             return (
               <button
                 key={room.id}
                 type="button"
                 onClick={() => openRoomModal(room)}
-                className={`text-left border rounded-xl p-5 flex flex-col justify-between transition-all duration-150 focus-visible:outline-2 focus-visible:outline-teal-700 ${meta.cardClass}`}
+                className={`text-left border rounded-xl p-5 flex flex-col justify-between transition-all duration-150 focus-visible:outline-2 focus-visible:outline-teal-700 ${cardBorderClass}`}
               >
                 <div>
                   <div className="flex items-start justify-between gap-2">
@@ -376,22 +626,39 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                   </div>
 
                   <div className="mt-4 pt-3.5 border-t border-slate-100 text-sm">
-                    {room.status === 'occupied' && room.stay && (
-                      <div className="space-y-1">
+                    {room.status === 'occupied' && room.stay && timing && (
+                      <div className="space-y-1.5">
                         <div className="font-semibold text-slate-900 truncate">
                           {room.stay.guestName}
                         </div>
-                        <div className="text-xs text-slate-500 tabular-nums">
-                          {room.stay.nights} đêm · Trả phòng:{' '}
-                          {formatDateVN(
-                            getExpectedCheckOutDate(
-                              room.stay.checkInAt,
-                              room.stay.nights
-                            ).toISOString()
-                          )}
+                        <div className="text-xs text-slate-500 font-mono tabular-nums">
+                          {room.stay.nights} đêm · Trả: {formatDateVN(timing.deadline.toISOString())} (
+                          {timing.cutoffTimeLabel})
                         </div>
+                        {room.stay.halfDayExtended && (
+                          <div className="text-[11px] font-medium text-teal-700">
+                            Đã gia hạn nửa ngày đến {hotelRules.halfDayCutoffTime}
+                          </div>
+                        )}
+                        {timing.status === 'overdue' && (
+                          <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-red-200 bg-red-50 text-red-700 text-xs font-semibold font-mono tabular-nums">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            <span>{timing.overdueLabel}</span>
+                          </div>
+                        )}
+                        {timing.status === 'approaching' && (
+                          <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-amber-200 bg-amber-50 text-amber-800 text-xs font-semibold tabular-nums">
+                            <Clock className="w-3.5 h-3.5 shrink-0" />
+                            <span>Sắp check-out · còn {timing.remainingMinutes}p</span>
+                          </div>
+                        )}
+                        {(room.stay.surchargeAmount ?? 0) > 0 && (
+                          <div className="text-xs font-medium text-amber-800 font-mono tabular-nums">
+                            Phụ thu lưu trú: {formatVND(room.stay.surchargeAmount || 0)}
+                          </div>
+                        )}
                         {restaurantDebt > 0 && (
-                          <div className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 pt-1 tabular-nums">
+                          <div className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 pt-0.5 tabular-nums">
                             <Utensils className="w-3.5 h-3.5" />
                             Ghi nợ nhà hàng: {formatVND(restaurantDebt)}
                           </div>
@@ -665,9 +932,26 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
       >
         {selectedRoom && selectedRoom.stay && (() => {
           const stay = selectedRoom.stay;
+          const timing = getStayTimingStatus(stay, hotelRules, nowTs);
+          const suggested = getSuggestedSurcharge(
+            stay,
+            selectedRoom.pricePerNight,
+            hotelRules,
+            nowTs
+          );
+          const parsedSurcharge = Math.max(
+            0,
+            Math.min(100_000_000, Math.round(Number(surchargeAmountInput) || 0))
+          );
+          const hasUnsavedSurcharge =
+            parsedSurcharge !== (stay.surchargeAmount ?? 0) ||
+            surchargeNoteInput.trim() !== (stay.surchargeNote ?? '');
           const roomTotal = stay.nights * selectedRoom.pricePerNight;
           const restaurantTotal = stay.charges.reduce((sum, c) => sum + c.totalAmount, 0);
-          const grandTotal = roomTotal + restaurantTotal;
+          const grandTotal = roomTotal + restaurantTotal + parsedSurcharge;
+          const halfDayFeePreview = Math.round(
+            (selectedRoom.pricePerNight * hotelRules.halfDaySurchargePercent) / 100
+          );
 
           return (
             <div className="space-y-5">
@@ -679,7 +963,7 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                 </div>
                 <div>
                   <div className="text-xs text-slate-500">Số điện thoại</div>
-                  <div className="font-medium text-slate-800 mt-0.5 tabular-nums">
+                  <div className="font-medium text-slate-800 mt-0.5 font-mono tabular-nums">
                     {stay.phone}
                   </div>
                 </div>
@@ -691,23 +975,62 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                 </div>
                 <div>
                   <div className="text-xs text-slate-500">Nhận phòng</div>
-                  <div className="text-xs font-medium text-slate-800 mt-1 tabular-nums">
+                  <div className="text-xs font-medium text-slate-800 mt-1 font-mono tabular-nums">
                     {formatDateTimeVN(stay.checkInAt)}
                   </div>
                 </div>
                 <div>
                   <div className="text-xs text-slate-500">Số đêm / Khách</div>
-                  <div className="text-xs font-medium text-slate-800 mt-1 tabular-nums">
-                    {stay.nights} đêm · {stay.guestCount} khách
+                  <div className="flex flex-wrap items-center gap-2 mt-1">
+                    <div className="inline-flex items-center border border-slate-200 bg-white rounded-md overflow-hidden">
+                      <button
+                        type="button"
+                        disabled={stay.nights <= 1 || savingStayUpdate}
+                        onClick={() => void handleAdjustNights(-1)}
+                        title="Giảm 1 đêm"
+                        aria-label="Giảm 1 đêm"
+                        className="px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-0.5"
+                      >
+                        <Minus className="w-3 h-3" />
+                        <span>1 đêm</span>
+                      </button>
+                      <span className="px-2.5 py-1 text-xs font-bold text-slate-900 font-mono tabular-nums border-x border-slate-200">
+                        {stay.nights} đêm
+                      </span>
+                      <button
+                        type="button"
+                        disabled={stay.nights >= 365 || savingStayUpdate}
+                        onClick={() => void handleAdjustNights(1)}
+                        title="Thêm 1 đêm"
+                        aria-label="Thêm 1 đêm"
+                        className="px-2 py-1 text-xs font-semibold text-teal-700 hover:bg-teal-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-0.5"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>1 đêm</span>
+                      </button>
+                    </div>
+                    <span className="text-xs text-slate-500 tabular-nums">
+                      · {stay.guestCount} khách
+                    </span>
                   </div>
                 </div>
                 <div>
                   <div className="text-xs text-slate-500">Dự kiến check-out</div>
-                  <div className="text-xs font-medium text-slate-800 mt-1 tabular-nums">
-                    {formatDateVN(
-                      getExpectedCheckOutDate(stay.checkInAt, stay.nights).toISOString()
-                    )}
+                  <div className="text-xs font-semibold text-slate-900 mt-1 font-mono tabular-nums">
+                    {formatDateVN(timing.deadline.toISOString())} · {timing.cutoffTimeLabel}
                   </div>
+                  {timing.status === 'overdue' && (
+                    <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-red-200 bg-red-50 text-red-700 text-[11px] font-semibold font-mono tabular-nums">
+                      <AlertTriangle className="w-3 h-3 shrink-0" />
+                      <span>{timing.overdueLabel}</span>
+                    </div>
+                  )}
+                  {timing.status === 'approaching' && (
+                    <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-amber-200 bg-amber-50 text-amber-800 text-[11px] font-semibold tabular-nums">
+                      <Clock className="w-3 h-3 shrink-0" />
+                      <span>Sắp check-out · còn {timing.remainingMinutes}p</span>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -724,6 +1047,121 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                   <span className="font-semibold text-slate-900 font-mono tabular-nums">
                     {formatVND(roomTotal)}
                   </span>
+                </div>
+              </div>
+
+              {/* Half-Day Extension & Stay Surcharge */}
+              <div className="border border-slate-200 rounded-xl p-4 space-y-3.5 bg-slate-50/60">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div>
+                    <h4 className="text-xs font-semibold text-slate-700">
+                      Gia hạn &amp; Phụ thu lưu trú
+                    </h4>
+                    <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                      Chuẩn: vào {hotelRules.checkInTime} / ra {hotelRules.checkOutTime} · Trả muộn{' '}
+                      {hotelRules.checkOutTime}–{hotelRules.lateTier1EndTime} (+{hotelRules.lateTier1Percent}%),{' '}
+                      {hotelRules.lateTier1EndTime}–{hotelRules.lateTier2EndTime} (+{hotelRules.lateTier2Percent}%),{' '}
+                      sau {hotelRules.lateTier2EndTime} (+{hotelRules.lateTier3Percent}%)
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={savingStayUpdate}
+                    onClick={() => void handleToggleHalfDayExtension()}
+                    className={`min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                      stay.halfDayExtended
+                        ? 'bg-teal-700 text-white border-teal-700 hover:bg-teal-800'
+                        : 'bg-white text-teal-800 border-teal-300 hover:bg-teal-50'
+                    }`}
+                  >
+                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {stay.halfDayExtended
+                        ? `Đang gia hạn đến ${hotelRules.halfDayCutoffTime} (+${hotelRules.halfDaySurchargePercent}%) · Hủy`
+                        : `Gia hạn nửa ngày (đến ${hotelRules.halfDayCutoffTime}) · +${formatVND(halfDayFeePreview)}`}
+                    </span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Số tiền phụ thu (đ)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100000000}
+                      step={1000}
+                      value={surchargeAmountInput}
+                      onChange={(e) => {
+                        setSurchargeAmountInput(e.target.value);
+                        setSurchargeDirty(true);
+                      }}
+                      className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Ghi chú phụ thu
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={200}
+                      value={surchargeNoteInput}
+                      onChange={(e) => {
+                        setSurchargeNoteInput(e.target.value);
+                        setSurchargeDirty(true);
+                      }}
+                      placeholder="VD: Trả phòng muộn, gia hạn nửa ngày..."
+                      className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="text-xs text-slate-600 tabular-nums">
+                    {suggested.amount > 0 ? (
+                      <span>
+                        Gợi ý hệ thống:{' '}
+                        <span className="font-mono font-semibold text-amber-800">
+                          {formatVND(suggested.amount)}
+                        </span>{' '}
+                        ({suggested.note})
+                      </span>
+                    ) : (
+                      <span>Trong khung giờ tiêu chuẩn · chưa phát sinh phụ phí tự động.</span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    {suggested.amount > 0 &&
+                      (parsedSurcharge !== suggested.amount ||
+                        surchargeNoteInput.trim() !== suggested.note) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSurchargeAmountInput(String(suggested.amount));
+                            setSurchargeNoteInput(suggested.note);
+                            setSurchargeDirty(true);
+                          }}
+                          className="px-2.5 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-md hover:bg-amber-100 transition-colors whitespace-nowrap"
+                        >
+                          Dùng mức gợi ý
+                        </button>
+                      )}
+                    {hasUnsavedSurcharge && (
+                      <button
+                        type="button"
+                        disabled={savingStayUpdate}
+                        onClick={() => void handleSaveManualSurcharge()}
+                        className="px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100 disabled:opacity-50 transition-colors whitespace-nowrap"
+                      >
+                        {savingStayUpdate ? 'Đang lưu...' : 'Lưu phụ thu'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -827,6 +1265,15 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                     <div className="text-xs text-slate-400 mt-0.5 tabular-nums">
                       Phòng <span className="whitespace-nowrap">{formatVND(roomTotal)}</span> + Nhà hàng{' '}
                       <span className="whitespace-nowrap">{formatVND(restaurantTotal)}</span>
+                      {parsedSurcharge > 0 && (
+                        <>
+                          {' '}
+                          + Phụ thu{' '}
+                          <span className="whitespace-nowrap text-amber-300">
+                            {formatVND(parsedSurcharge)}
+                          </span>
+                        </>
+                      )}
                     </div>
                   </div>
                   <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-teal-300 whitespace-nowrap">
@@ -844,10 +1291,11 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={handleCheckOutSubmit}
-                    className="w-full sm:w-auto min-h-[42px] px-5 py-2.5 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap"
+                    disabled={checkingOut || savingStayUpdate}
+                    onClick={() => void handleCheckOutSubmit()}
+                    className="w-full sm:w-auto min-h-[42px] px-5 py-2.5 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-60 transition-colors whitespace-nowrap"
                   >
-                    Check-out &amp; Thanh toán
+                    {checkingOut ? 'Đang thanh toán...' : 'Check-out & Thanh toán'}
                   </button>
                 </div>
               </div>
@@ -888,6 +1336,245 @@ export const RoomsView: React.FC<RoomsViewProps> = ({
             </button>
           </div>
         </div>
+      </Modal>
+
+      {/* Modal 4: Hotel Stay Hours & Surcharge Rules Settings */}
+      <Modal
+        open={rulesModalOpen}
+        onClose={() => setRulesModalOpen(false)}
+        title="Cấu hình giờ lưu trú & phụ phí trả muộn"
+        subtitle="Áp dụng tự động cho đếm giờ phòng, gia hạn nửa ngày và gợi ý phụ thu khi check-out"
+        maxWidthClass="max-w-xl"
+      >
+        <form onSubmit={handleSaveRules} className="space-y-5">
+          {!canEditRules && (
+            <div className="bg-amber-50 border border-amber-200 text-amber-800 text-xs rounded-lg px-3.5 py-2.5">
+              Bạn đang xem ở chế độ chỉ đọc. Chỉ Quản lý mới có quyền chỉnh sửa cấu hình giờ &amp; phụ phí.
+            </div>
+          )}
+
+          {rulesError && (
+            <div className="bg-red-50 border border-red-200 text-red-700 text-xs rounded-lg px-3.5 py-2.5">
+              {rulesError}
+            </div>
+          )}
+
+          {/* Standard Check-in / Check-out */}
+          <div className="border border-slate-200 rounded-xl p-4 space-y-3">
+            <h4 className="text-xs font-semibold text-slate-700 uppercase tracking-wide">
+              Giờ nhận &amp; trả phòng tiêu chuẩn
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Giờ check-in chuẩn
+                </label>
+                <input
+                  type="time"
+                  disabled={!canEditRules}
+                  value={draftRules.checkInTime}
+                  onChange={(e) =>
+                    setDraftRules((prev) => ({ ...prev, checkInTime: e.target.value }))
+                  }
+                  className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 disabled:bg-slate-50"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Giờ check-out chuẩn
+                </label>
+                <input
+                  type="time"
+                  disabled={!canEditRules}
+                  value={draftRules.checkOutTime}
+                  onChange={(e) =>
+                    setDraftRules((prev) => ({ ...prev, checkOutTime: e.target.value }))
+                  }
+                  className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 disabled:bg-slate-50"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Half-day Extension */}
+          <div className="border border-slate-200 rounded-xl p-4 space-y-3">
+            <h4 className="text-xs font-semibold text-slate-700 uppercase tracking-wide">
+              Gia hạn nửa ngày
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Giờ trả phòng gia hạn nửa ngày
+                </label>
+                <input
+                  type="time"
+                  disabled={!canEditRules}
+                  value={draftRules.halfDayCutoffTime}
+                  onChange={(e) =>
+                    setDraftRules((prev) => ({ ...prev, halfDayCutoffTime: e.target.value }))
+                  }
+                  className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 disabled:bg-slate-50"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Phụ thu nửa ngày (% giá phòng/đêm)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={500}
+                  step={1}
+                  disabled={!canEditRules}
+                  value={draftRules.halfDaySurchargePercent}
+                  onChange={(e) =>
+                    setDraftRules((prev) => ({
+                      ...prev,
+                      halfDaySurchargePercent: Math.max(0, Math.min(500, Number(e.target.value) || 0)),
+                    }))
+                  }
+                  className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 disabled:bg-slate-50"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Late check-out tiers */}
+          <div className="border border-slate-200 rounded-xl p-4 space-y-3">
+            <h4 className="text-xs font-semibold text-slate-700 uppercase tracking-wide">
+              Mốc phụ thu trả phòng muộn (% giá phòng/đêm)
+            </h4>
+            <div className="space-y-3 text-sm">
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+                <div className="sm:col-span-5 text-xs font-medium text-slate-700 font-mono tabular-nums">
+                  Mốc 1: {draftRules.checkOutTime} đến
+                </div>
+                <div className="sm:col-span-3">
+                  <input
+                    type="time"
+                    disabled={!canEditRules}
+                    value={draftRules.lateTier1EndTime}
+                    onChange={(e) =>
+                      setDraftRules((prev) => ({ ...prev, lateTier1EndTime: e.target.value }))
+                    }
+                    className="w-full px-2.5 py-2 text-xs font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 disabled:bg-slate-50"
+                  />
+                </div>
+                <div className="sm:col-span-4 flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min={0}
+                    max={500}
+                    disabled={!canEditRules}
+                    value={draftRules.lateTier1Percent}
+                    onChange={(e) =>
+                      setDraftRules((prev) => ({
+                        ...prev,
+                        lateTier1Percent: Math.max(0, Math.min(500, Number(e.target.value) || 0)),
+                      }))
+                    }
+                    className="w-full px-2.5 py-2 text-xs font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 disabled:bg-slate-50"
+                  />
+                  <span className="text-xs text-slate-500 font-mono shrink-0">%</span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+                <div className="sm:col-span-5 text-xs font-medium text-slate-700 font-mono tabular-nums">
+                  Mốc 2: {draftRules.lateTier1EndTime} đến
+                </div>
+                <div className="sm:col-span-3">
+                  <input
+                    type="time"
+                    disabled={!canEditRules}
+                    value={draftRules.lateTier2EndTime}
+                    onChange={(e) =>
+                      setDraftRules((prev) => ({ ...prev, lateTier2EndTime: e.target.value }))
+                    }
+                    className="w-full px-2.5 py-2 text-xs font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 disabled:bg-slate-50"
+                  />
+                </div>
+                <div className="sm:col-span-4 flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min={0}
+                    max={500}
+                    disabled={!canEditRules}
+                    value={draftRules.lateTier2Percent}
+                    onChange={(e) =>
+                      setDraftRules((prev) => ({
+                        ...prev,
+                        lateTier2Percent: Math.max(0, Math.min(500, Number(e.target.value) || 0)),
+                      }))
+                    }
+                    className="w-full px-2.5 py-2 text-xs font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 disabled:bg-slate-50"
+                  />
+                  <span className="text-xs text-slate-500 font-mono shrink-0">%</span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+                <div className="sm:col-span-8 text-xs font-medium text-slate-700 font-mono tabular-nums">
+                  Mốc 3: Sau {draftRules.lateTier2EndTime}
+                </div>
+                <div className="sm:col-span-4 flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min={0}
+                    max={500}
+                    disabled={!canEditRules}
+                    value={draftRules.lateTier3Percent}
+                    onChange={(e) =>
+                      setDraftRules((prev) => ({
+                        ...prev,
+                        lateTier3Percent: Math.max(0, Math.min(500, Number(e.target.value) || 0)),
+                      }))
+                    }
+                    className="w-full px-2.5 py-2 text-xs font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700 disabled:bg-slate-50"
+                  />
+                  <span className="text-xs text-slate-500 font-mono shrink-0">%</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5 pt-3 border-t border-slate-100">
+            {canEditRules ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setDraftRules(DEFAULT_HOTEL_RULES);
+                  setRulesError('');
+                }}
+                className="w-full sm:w-auto min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-600 bg-slate-50 border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                Khôi phục mặc định
+              </button>
+            ) : (
+              <div className="hidden sm:block" />
+            )}
+
+            <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2.5 sm:gap-3">
+              <button
+                type="button"
+                onClick={() => setRulesModalOpen(false)}
+                className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap"
+              >
+                {canEditRules ? 'Hủy' : 'Đóng'}
+              </button>
+              {canEditRules && (
+                <button
+                  type="submit"
+                  disabled={savingRules}
+                  className="w-full sm:w-auto min-h-[40px] px-4 py-2 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-60 transition-colors whitespace-nowrap"
+                >
+                  {savingRules ? 'Đang lưu...' : 'Lưu cấu hình'}
+                </button>
+              )}
+            </div>
+          </div>
+        </form>
       </Modal>
     </div>
   );

@@ -1,0 +1,1041 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidInviteId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 200 && id.matches('^[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDocPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function bootstrapDocPath() {
+      return /databases/$(database)/documents/system/bootstrap;
+    }
+
+    function isActiveUser() {
+      return isSignedIn()
+        && exists(userDocPath())
+        && get(userDocPath()).data.isActive == true;
+    }
+
+    function isAdmin() {
+      return isActiveUser() && get(userDocPath()).data.role == 'admin';
+    }
+
+    function hasPermission(perm) {
+      return isActiveUser()
+        && (
+          get(userDocPath()).data.role == 'admin'
+          || (
+            perm in get(userDocPath()).data.permissions
+            && get(userDocPath()).data.permissions[perm] == true
+          )
+        );
+    }
+
+    function canCustomOperate() {
+      return !isSignedIn() && exists(bootstrapDocPath());
+    }
+
+    function isValidActiveUserRef(uid) {
+      return isValidId(uid)
+        && exists(/databases/$(database)/documents/users/$(uid))
+        && get(/databases/$(database)/documents/users/$(uid)).data.isActive == true;
+    }
+
+    function isValidCustomAdminRef(uid) {
+      return isValidId(uid)
+        && exists(/databases/$(database)/documents/users/$(uid))
+        && get(/databases/$(database)/documents/users/$(uid)).data.isActive == true
+        && get(/databases/$(database)/documents/users/$(uid)).data.role == 'admin';
+    }
+
+    // --- Validation Helpers ---
+    function isValidPermissions(perms) {
+      return perms is map
+        && perms.keys().hasAll([
+          'viewDashboard', 'manageRooms', 'managePos',
+          'manageCatalog', 'viewInvoices', 'manageInvoices', 'resetData'
+        ])
+        && perms.keys().hasOnly([
+          'viewDashboard', 'manageRooms', 'managePos',
+          'manageCatalog', 'manageInventory', 'viewInvoices', 'manageInvoices', 'resetData'
+        ])
+        && perms.viewDashboard is bool
+        && perms.manageRooms is bool
+        && perms.managePos is bool
+        && perms.manageCatalog is bool
+        && (!('manageInventory' in perms) || perms.manageInventory is bool)
+        && perms.viewInvoices is bool
+        && perms.manageInvoices is bool
+        && perms.resetData is bool;
+    }
+
+    function isDefaultAdminPermissions(perms) {
+      return isValidPermissions(perms)
+        && perms.viewDashboard == true
+        && perms.manageRooms == true
+        && perms.managePos == true
+        && perms.manageCatalog == true
+        && (!('manageInventory' in perms) || perms.manageInventory == true)
+        && perms.viewInvoices == true
+        && perms.manageInvoices == true
+        && perms.resetData == true;
+    }
+
+    function isDefaultStaffPermissions(perms) {
+      return isValidPermissions(perms)
+        && perms.viewDashboard == false
+        && perms.manageRooms == true
+        && perms.managePos == true
+        && perms.manageCatalog == false
+        && (!('manageInventory' in perms) || perms.manageInventory == false)
+        && perms.viewInvoices == true
+        && perms.manageInvoices == false
+        && perms.resetData == false;
+    }
+
+    function isValidBootstrap(data) {
+      return data.keys().hasAll(['adminUid', 'createdAt'])
+        && data.keys().hasOnly(['adminUid', 'createdAt'])
+        && isValidId(data.adminUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidUserAccount(data, expectedUid) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'isActive', 'permissions', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'role', 'isActive', 'permissions', 'authType', 'passwordHash', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.uid == expectedUid
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && (!('authType' in data) || data.authType in ['firebase', 'custom'])
+        && (!('passwordHash' in data) || (data.passwordHash is string && data.passwordHash.size() == 64 && data.passwordHash.matches('^[a-f0-9]{64}$')))
+        && (!('createdBy' in data) || (data.createdBy is string && isValidId(data.createdBy)))
+        && data.role in ['admin', 'staff']
+        && data.isActive is bool
+        && isValidPermissions(data.permissions)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomAuth(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCustomEmailLock(data) {
+      return data.keys().hasAll(['uid', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'createdAt'])
+        && isValidId(data.uid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidInvite(data, inviteEmail) {
+      return data.keys().hasAll(['email', 'displayName', 'role', 'isActive', 'permissions', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'displayName', 'role', 'isActive', 'permissions', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.email == inviteEmail
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['admin', 'staff']
+        && data.isActive is bool
+        && isValidPermissions(data.permissions)
+        && data.createdBy is string && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspace(data) {
+      return data.keys().hasAll(['ownerId', 'seeded', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'ownerEmail', 'seeded', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.seeded is bool
+        && (!('ownerEmail' in data) || (data.ownerEmail is string && data.ownerEmail.size() <= 200))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderItemsList(items) {
+      return items is list
+        && items.size() <= 50
+        && (
+          items.size() == 0
+          || (
+            items[0] is map
+            && items[0].keys().hasAll(['menuItemId', 'name', 'price', 'quantity'])
+            && items[0].keys().hasOnly(['menuItemId', 'name', 'price', 'quantity'])
+            && items[0].menuItemId is string && items[0].menuItemId.size() <= 128
+            && items[0].name is string && items[0].name.size() >= 1 && items[0].name.size() <= 120
+            && items[0].price is number && items[0].price >= 0
+            && items[0].quantity is int && items[0].quantity >= 1 && items[0].quantity <= 500
+          )
+        );
+    }
+
+    function isValidChargesList(charges) {
+      return charges is list
+        && charges.size() <= 50
+        && (
+          charges.size() == 0
+          || (
+            charges[0] is map
+            && charges[0].keys().hasAll(['id', 'tableName', 'items', 'totalAmount', 'chargedAt'])
+            && charges[0].keys().hasOnly(['id', 'tableName', 'items', 'totalAmount', 'chargedAt'])
+            && charges[0].id is string && charges[0].id.size() >= 1 && charges[0].id.size() <= 128
+            && charges[0].tableName is string && charges[0].tableName.size() >= 1 && charges[0].tableName.size() <= 40
+            && isValidOrderItemsList(charges[0].items)
+            && charges[0].totalAmount is number && charges[0].totalAmount >= 0
+            && charges[0].chargedAt is string && charges[0].chargedAt.size() >= 10 && charges[0].chargedAt.size() <= 40
+          )
+        );
+    }
+
+    function isValidTimeString(t) {
+      return t is string && t.size() == 5 && t.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$');
+    }
+
+    function isValidHotelRules(data) {
+      return data.keys().hasAll([
+          'ownerId', 'checkInTime', 'checkOutTime', 'halfDayCutoffTime',
+          'halfDaySurchargePercent', 'lateTier1EndTime', 'lateTier1Percent',
+          'lateTier2EndTime', 'lateTier2Percent', 'lateTier3Percent',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'checkInTime', 'checkOutTime', 'halfDayCutoffTime',
+          'halfDaySurchargePercent', 'lateTier1EndTime', 'lateTier1Percent',
+          'lateTier2EndTime', 'lateTier2Percent', 'lateTier3Percent',
+          'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && isValidTimeString(data.checkInTime)
+        && isValidTimeString(data.checkOutTime)
+        && isValidTimeString(data.halfDayCutoffTime)
+        && data.halfDaySurchargePercent is number && data.halfDaySurchargePercent >= 0 && data.halfDaySurchargePercent <= 500
+        && isValidTimeString(data.lateTier1EndTime)
+        && data.lateTier1Percent is number && data.lateTier1Percent >= 0 && data.lateTier1Percent <= 500
+        && isValidTimeString(data.lateTier2EndTime)
+        && data.lateTier2Percent is number && data.lateTier2Percent >= 0 && data.lateTier2Percent <= 500
+        && data.lateTier3Percent is number && data.lateTier3Percent >= 0 && data.lateTier3Percent <= 500
+        && (!('updatedByUid' in data) || (data.updatedByUid is string && isValidId(data.updatedByUid)))
+        && (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 120))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStay(stay) {
+      return stay is map
+        && stay.keys().hasAll(['guestName', 'phone', 'cccd', 'guestCount', 'nights', 'checkInAt', 'charges'])
+        && stay.keys().hasOnly([
+          'guestName', 'phone', 'cccd', 'guestCount', 'nights', 'checkInAt', 'charges',
+          'halfDayExtended', 'surchargeAmount', 'surchargeNote'
+        ])
+        && stay.guestName is string && stay.guestName.size() >= 1 && stay.guestName.size() <= 120
+        && stay.phone is string && stay.phone.size() <= 30
+        && stay.cccd is string && stay.cccd.size() <= 30
+        && stay.guestCount is int && stay.guestCount >= 1 && stay.guestCount <= 20
+        && stay.nights is int && stay.nights >= 1 && stay.nights <= 365
+        && stay.checkInAt is string && stay.checkInAt.size() >= 10 && stay.checkInAt.size() <= 40
+        && isValidChargesList(stay.charges)
+        && (!('halfDayExtended' in stay) || stay.halfDayExtended is bool)
+        && (!('surchargeAmount' in stay) || (stay.surchargeAmount is number && stay.surchargeAmount >= 0 && stay.surchargeAmount <= 100000000))
+        && (!('surchargeNote' in stay) || (stay.surchargeNote is string && stay.surchargeNote.size() <= 200));
+    }
+
+    function isValidReservation(res) {
+      return res is map
+        && res.keys().hasAll(['guestName', 'phone', 'guestCount', 'nights'])
+        && res.keys().hasOnly(['guestName', 'phone', 'cccd', 'guestCount', 'nights', 'note'])
+        && res.guestName is string && res.guestName.size() >= 1 && res.guestName.size() <= 120
+        && res.phone is string && res.phone.size() >= 1 && res.phone.size() <= 30
+        && (!('cccd' in res) || (res.cccd is string && res.cccd.size() <= 30))
+        && res.guestCount is int && res.guestCount >= 1 && res.guestCount <= 20
+        && res.nights is int && res.nights >= 1 && res.nights <= 365
+        && (!('note' in res) || (res.note is string && res.note.size() <= 200));
+    }
+
+    function isValidRoom(data) {
+      return data.keys().hasAll(['ownerId', 'number', 'floor', 'type', 'pricePerNight', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'number', 'floor', 'type', 'pricePerNight', 'status', 'stay', 'reservation', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.number is string && data.number.size() >= 1 && data.number.size() <= 20
+        && data.floor is int && data.floor >= 1 && data.floor <= 50
+        && data.type in ['Standard', 'Deluxe', 'VIP']
+        && data.pricePerNight is number && data.pricePerNight > 0 && data.pricePerNight <= 100000000
+        && data.status in ['available', 'occupied', 'reserved', 'cleaning']
+        && (!('stay' in data) || isValidStay(data.stay))
+        && (!('reservation' in data) || isValidReservation(data.reservation))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTable(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'zone', 'capacity', 'status', 'items', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'zone', 'capacity', 'status', 'items', 'startedAt', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 40
+        && data.zone in ['Sảnh chính', 'Sân vườn']
+        && data.capacity is int && data.capacity >= 1 && data.capacity <= 50
+        && data.status in ['empty', 'serving']
+        && isValidOrderItemsList(data.items)
+        && (!('startedAt' in data) || (data.startedAt is string && data.startedAt.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRecipeList(recipe) {
+      return recipe is list
+        && recipe.size() <= 50
+        && (
+          recipe.size() == 0
+          || (
+            recipe[0] is map
+            && recipe[0].keys().hasAll(['ingredientId', 'quantity'])
+            && recipe[0].keys().hasOnly(['ingredientId', 'quantity'])
+            && isValidId(recipe[0].ingredientId)
+            && recipe[0].quantity is number
+            && recipe[0].quantity > 0
+            && recipe[0].quantity <= 100000
+          )
+        );
+    }
+
+    function isValidMenuItem(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'category', 'price', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'category', 'price', 'status', 'recipe', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.category in ['Khai vị', 'Món chính', 'Đồ uống', 'Tráng miệng']
+        && data.price is number && data.price > 0 && data.price <= 50000000
+        && data.status in ['available', 'out_of_stock']
+        && (!('recipe' in data) || isValidRecipeList(data.recipe))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvoiceDetails(details) {
+      return details is map
+        && details.keys().hasOnly(['nights', 'pricePerNight', 'halfDayExtended', 'restaurantItems', 'chargedTables'])
+        && (!('nights' in details) || (details.nights is int && details.nights >= 1 && details.nights <= 365))
+        && (!('pricePerNight' in details) || (details.pricePerNight is number && details.pricePerNight >= 0))
+        && (!('halfDayExtended' in details) || details.halfDayExtended is bool)
+        && (!('restaurantItems' in details) || isValidOrderItemsList(details.restaurantItems))
+        && (!('chargedTables' in details) || isValidChargesList(details.chargedTables));
+    }
+
+    function isValidInvoice(data) {
+      return data.keys().hasAll([
+          'ownerId', 'code', 'source', 'customerOrTable', 'paidAt',
+          'paymentMethod', 'roomAmount', 'restaurantAmount', 'totalAmount', 'details', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'code', 'source', 'customerOrTable', 'roomNumber', 'paidAt',
+          'paymentMethod', 'roomAmount', 'restaurantAmount', 'surchargeAmount', 'surchargeNote',
+          'totalAmount', 'details',
+          'createdByUid', 'createdByName', 'createdByEmail', 'createdByRole', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.code is string && data.code.size() >= 4 && data.code.size() <= 32
+        && data.source in ['room', 'restaurant', 'combo']
+        && data.customerOrTable is string && data.customerOrTable.size() >= 1 && data.customerOrTable.size() <= 120
+        && (!('roomNumber' in data) || (data.roomNumber is string && data.roomNumber.size() <= 20))
+        && data.paidAt is string && data.paidAt.size() >= 10 && data.paidAt.size() <= 40
+        && data.paymentMethod in ['cash', 'transfer']
+        && data.roomAmount is number && data.roomAmount >= 0
+        && data.restaurantAmount is number && data.restaurantAmount >= 0
+        && (!('surchargeAmount' in data) || (data.surchargeAmount is number && data.surchargeAmount >= 0 && data.surchargeAmount <= 100000000))
+        && (!('surchargeNote' in data) || (data.surchargeNote is string && data.surchargeNote.size() <= 200))
+        && data.totalAmount is number && data.totalAmount >= 0
+        && isValidInvoiceDetails(data.details)
+        && (!('createdByUid' in data) || (data.createdByUid is string && isValidId(data.createdByUid)))
+        && (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120))
+        && (!('createdByEmail' in data) || (data.createdByEmail is string && data.createdByEmail.size() <= 200))
+        && (!('createdByRole' in data) || (data.createdByRole in ['admin', 'staff']))
+        && (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 120))
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidActivity(data) {
+      return data.keys().hasAll(['ownerId', 'type', 'title', 'subtitle', 'occurredAt', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'type', 'title', 'subtitle', 'amount', 'occurredAt', 'createdAt'])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.type in ['checkin', 'checkout', 'table_pay', 'charge_to_room', 'cleaning_done']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.subtitle is string && data.subtitle.size() >= 1 && data.subtitle.size() <= 200
+        && (!('amount' in data) || (data.amount is number && data.amount >= 0))
+        && data.occurredAt is string && data.occurredAt.size() >= 10 && data.occurredAt.size() <= 40
+        && data.createdAt is timestamp;
+    }
+
+    function isValidIngredient(data) {
+      return data.keys().hasAll([
+          'ownerId', 'code', 'name', 'category', 'unit',
+          'currentStock', 'minStock', 'lastImportPrice', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'code', 'name', 'category', 'unit',
+          'currentStock', 'minStock', 'lastImportPrice', 'defaultSupplierId', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 32
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.category in [
+          'Thực phẩm tươi sống',
+          'Đồ khô / Gia vị',
+          'Đồ uống / Pha chế',
+          'Vật tư tiêu hao',
+          'Khác'
+        ]
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30
+        && data.currentStock is number && data.currentStock >= -1000000 && data.currentStock <= 10000000
+        && data.minStock is number && data.minStock >= 0 && data.minStock <= 10000000
+        && data.lastImportPrice is number && data.lastImportPrice >= 0 && data.lastImportPrice <= 100000000
+        && (!('defaultSupplierId' in data) || (data.defaultSupplierId is string && isValidId(data.defaultSupplierId)))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCommonIngredientIds(ids) {
+      return ids is list
+        && ids.size() <= 100
+        && (ids.size() == 0 || (ids[0] is string && isValidId(ids[0])));
+    }
+
+    function isValidSupplier(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'commonIngredientIds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'phone', 'note', 'commonIngredientIds', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 30))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 300))
+        && isValidCommonIngredientIds(data.commonIngredientIds)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryTransactionItems(items) {
+      return items is list
+        && items.size() >= 1
+        && items.size() <= 50
+        && items[0] is map
+        && items[0].keys().hasAll([
+          'ingredientId', 'ingredientCode', 'ingredientName',
+          'unit', 'quantity', 'stockBefore', 'stockAfter'
+        ])
+        && items[0].keys().hasOnly([
+          'ingredientId', 'ingredientCode', 'ingredientName',
+          'unit', 'quantity', 'unitPrice', 'subtotal', 'stockBefore', 'stockAfter'
+        ])
+        && isValidId(items[0].ingredientId)
+        && items[0].ingredientCode is string && items[0].ingredientCode.size() >= 1 && items[0].ingredientCode.size() <= 32
+        && items[0].ingredientName is string && items[0].ingredientName.size() >= 1 && items[0].ingredientName.size() <= 120
+        && items[0].unit is string && items[0].unit.size() >= 1 && items[0].unit.size() <= 30
+        && items[0].quantity is number && items[0].quantity > 0 && items[0].quantity <= 10000000
+        && (!('unitPrice' in items[0]) || (items[0].unitPrice is number && items[0].unitPrice >= 0 && items[0].unitPrice <= 100000000))
+        && (!('subtotal' in items[0]) || (items[0].subtotal is number && items[0].subtotal >= 0 && items[0].subtotal <= 10000000000))
+        && items[0].stockBefore is number && items[0].stockBefore >= -1000000 && items[0].stockBefore <= 10000000
+        && items[0].stockAfter is number && items[0].stockAfter >= -1000000 && items[0].stockAfter <= 10000000;
+    }
+
+    function isValidInventoryTransaction(data) {
+      return data.keys().hasAll([
+          'ownerId', 'code', 'type', 'ingredientId', 'ingredientCode', 'ingredientName',
+          'unit', 'quantity', 'stockBefore', 'stockAfter', 'occurredAt', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'code', 'type', 'source', 'invoiceId', 'chargeId',
+          'ingredientId', 'ingredientCode', 'ingredientName',
+          'unit', 'quantity', 'unitPrice', 'totalAmount', 'stockBefore', 'stockAfter', 'items',
+          'supplierId', 'supplierName', 'reason', 'occurredAt', 'note',
+          'createdByUid', 'createdByName', 'createdByEmail', 'createdByRole', 'createdAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.code is string && data.code.size() >= 4 && data.code.size() <= 32
+        && data.type in ['import', 'export']
+        && (!('source' in data) || data.source in ['manual', 'pos_auto'])
+        && (!('invoiceId' in data) || (data.invoiceId is string && isValidId(data.invoiceId)))
+        && (!('chargeId' in data) || (data.chargeId is string && isValidId(data.chargeId)))
+        && data.ingredientId is string && isValidId(data.ingredientId)
+        && data.ingredientCode is string && data.ingredientCode.size() >= 1 && data.ingredientCode.size() <= 32
+        && data.ingredientName is string && data.ingredientName.size() >= 1 && data.ingredientName.size() <= 120
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30
+        && data.quantity is number && data.quantity > 0 && data.quantity <= 10000000
+        && (!('unitPrice' in data) || (data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 100000000))
+        && (!('totalAmount' in data) || (data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 10000000000))
+        && data.stockBefore is number && data.stockBefore >= -1000000 && data.stockBefore <= 10000000
+        && data.stockAfter is number && data.stockAfter >= -1000000 && data.stockAfter <= 10000000
+        && (!('items' in data) || isValidInventoryTransactionItems(data.items))
+        && (!('supplierId' in data) || (data.supplierId is string && isValidId(data.supplierId)))
+        && (!('supplierName' in data) || (data.supplierName is string && data.supplierName.size() <= 120))
+        && (!('reason' in data) || (data.reason is string && data.reason.size() <= 120))
+        && data.occurredAt is string && data.occurredAt.size() >= 10 && data.occurredAt.size() <= 40
+        && (!('note' in data) || (data.note is string && data.note.size() <= 300))
+        && (!('createdByUid' in data) || (data.createdByUid is string && isValidId(data.createdByUid)))
+        && (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120))
+        && (!('createdByEmail' in data) || (data.createdByEmail is string && data.createdByEmail.size() <= 200))
+        && (!('createdByRole' in data) || (data.createdByRole in ['admin', 'staff']))
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /system/bootstrap {
+      allow get: if isSignedIn() || request.time != null;
+      allow list: if false;
+      allow create: if !exists(bootstrapDocPath())
+        && isValidBootstrap(incoming())
+        && incoming().createdAt == request.time
+        && (isSignedIn() ? incoming().adminUid == request.auth.uid : isValidId(incoming().adminUid))
+        && existsAfter(/databases/$(database)/documents/users/$(incoming().adminUid));
+      allow update, delete: if false;
+    }
+
+    match /custom_auth/{credKey} {
+      allow get: if isValidId(credKey);
+      allow list: if false;
+      allow create: if isValidId(credKey)
+        && isValidCustomAuth(incoming())
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/users/$(incoming().uid));
+      allow update: if false;
+      allow delete: if isAdmin() || (canCustomOperate() && isValidId(credKey));
+    }
+
+    match /custom_emails/{emailHash} {
+      allow get: if isValidId(emailHash);
+      allow list: if false;
+      allow create: if isValidId(emailHash)
+        && isValidCustomEmailLock(incoming())
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/users/$(incoming().uid));
+      allow update: if false;
+      allow delete: if isAdmin() || (canCustomOperate() && isValidId(emailHash));
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId)
+        && (
+          isSignedIn()
+            ? (userId == request.auth.uid || isAdmin())
+            : exists(bootstrapDocPath())
+        );
+      allow list: if isSignedIn() ? isAdmin() : exists(bootstrapDocPath());
+      allow create: if isValidId(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          // First admin bootstrap when system/bootstrap does not exist
+          (
+            (isSignedIn() ? userId == request.auth.uid : incoming().authType == 'custom')
+            && !exists(bootstrapDocPath())
+            && existsAfter(bootstrapDocPath())
+            && incoming().role == 'admin'
+            && incoming().isActive == true
+            && isDefaultAdminPermissions(incoming().permissions)
+          )
+          // Firebase Auth Admin creating a staff/admin user account directly
+          || isAdmin()
+          // Custom Auth Admin creating a staff/admin user account directly
+          || (
+            canCustomOperate()
+            && incoming().authType == 'custom'
+            && 'createdBy' in incoming()
+            && isValidCustomAdminRef(incoming().createdBy)
+          )
+          // Invited user claiming their pre-configured invite (verified Google email required)
+          || (
+            isSignedIn()
+            && userId == request.auth.uid
+            && exists(bootstrapDocPath())
+            && request.auth.token.email_verified == true
+            && request.auth.token.email is string
+            && exists(/databases/$(database)/documents/invites/$(request.auth.token.email.lower()))
+            && incoming().email.lower() == request.auth.token.email.lower()
+            && incoming().role == get(/databases/$(database)/documents/invites/$(request.auth.token.email.lower())).data.role
+            && incoming().isActive == get(/databases/$(database)/documents/invites/$(request.auth.token.email.lower())).data.isActive
+            && incoming().permissions == get(/databases/$(database)/documents/invites/$(request.auth.token.email.lower())).data.permissions
+          )
+          // Self-signup defaults strictly to staff with standard staff permissions
+          || (
+            (isSignedIn() ? userId == request.auth.uid : incoming().authType == 'custom')
+            && exists(bootstrapDocPath())
+            && incoming().role == 'staff'
+            && incoming().isActive == true
+            && isDefaultStaffPermissions(incoming().permissions)
+          )
+        );
+      allow update: if isValidId(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'isActive', 'permissions', 'updatedAt'])
+        && (
+          isSignedIn()
+            ? (isAdmin() && !(userId == request.auth.uid && (incoming().role != 'admin' || incoming().isActive != true)))
+            : exists(bootstrapDocPath())
+        );
+      allow delete: if isValidId(userId)
+        && (
+          isSignedIn()
+            ? (isAdmin() && userId != request.auth.uid)
+            : exists(bootstrapDocPath())
+        );
+    }
+
+    match /invites/{inviteEmail} {
+      allow get: if isValidInviteId(inviteEmail)
+        && (
+          isSignedIn()
+            ? (
+              isAdmin()
+              || (
+                request.auth.token.email_verified == true
+                && request.auth.token.email is string
+                && request.auth.token.email.lower() == inviteEmail
+              )
+            )
+            : exists(bootstrapDocPath())
+        );
+      allow list: if isSignedIn() ? isAdmin() : exists(bootstrapDocPath());
+      allow create: if isValidInviteId(inviteEmail)
+        && isValidInvite(incoming(), inviteEmail)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().createdBy == request.auth.uid)
+          || (canCustomOperate() && isValidCustomAdminRef(incoming().createdBy))
+        );
+      allow update: if isValidInviteId(inviteEmail)
+        && isValidInvite(incoming(), inviteEmail)
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'isActive', 'permissions', 'updatedAt'])
+        && (isAdmin() || canCustomOperate());
+      allow delete: if isValidInviteId(inviteEmail)
+        && (
+          isSignedIn()
+            ? (
+              isAdmin()
+              || (
+                request.auth.token.email_verified == true
+                && request.auth.token.email is string
+                && request.auth.token.email.lower() == inviteEmail
+              )
+            )
+            : exists(bootstrapDocPath())
+        );
+    }
+
+    match /workspaces/{workspaceId} {
+      allow get: if isValidId(workspaceId) && (isActiveUser() || canCustomOperate());
+      allow list: if false;
+      allow create: if isValidId(workspaceId)
+        && isValidWorkspace(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isActiveUser() && incoming().ownerId == request.auth.uid)
+          || (canCustomOperate() && isValidActiveUserRef(incoming().ownerId))
+        );
+      allow update: if isValidId(workspaceId)
+        && isValidWorkspace(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['seeded', 'updatedAt'])
+        && ((isActiveUser() && hasPermission('resetData')) || canCustomOperate());
+      allow delete: if false;
+    }
+
+    match /rooms/{roomId} {
+      allow get: if isValidId(roomId)
+        && (
+          (isActiveUser() && (hasPermission('manageRooms') || hasPermission('managePos') || hasPermission('manageCatalog') || hasPermission('viewDashboard') || hasPermission('resetData')))
+          || canCustomOperate()
+        );
+      allow list: if (
+          isActiveUser()
+          && (hasPermission('manageRooms') || hasPermission('managePos') || hasPermission('manageCatalog') || hasPermission('viewDashboard') || hasPermission('resetData'))
+        ) || canCustomOperate();
+      allow create: if isValidId(roomId)
+        && isValidRoom(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isActiveUser() && (hasPermission('manageCatalog') || hasPermission('resetData')) && incoming().ownerId == request.auth.uid)
+          || (canCustomOperate() && isValidActiveUserRef(incoming().ownerId))
+        );
+      allow update: if isValidId(roomId)
+        && isValidRoom(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            (hasPermission('manageCatalog') || canCustomOperate())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['number', 'floor', 'type', 'pricePerNight', 'updatedAt'])
+          )
+          || (
+            (hasPermission('manageRooms') || canCustomOperate())
+            && existing().status in ['available', 'reserved']
+            && incoming().status == 'occupied'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'stay', 'reservation', 'updatedAt'])
+          )
+          || (
+            (hasPermission('manageRooms') || canCustomOperate())
+            && existing().status == 'available'
+            && incoming().status == 'reserved'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reservation', 'updatedAt'])
+          )
+          || (
+            (hasPermission('manageRooms') || canCustomOperate())
+            && existing().status == 'reserved'
+            && incoming().status == 'available'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reservation', 'updatedAt'])
+          )
+          || (
+            (isAdmin() || hasPermission('manageRooms') || hasPermission('managePos') || canCustomOperate())
+            && existing().status == 'occupied'
+            && incoming().status == 'occupied'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['stay', 'updatedAt'])
+          )
+          || (
+            (hasPermission('manageRooms') || canCustomOperate())
+            && existing().status == 'occupied'
+            && incoming().status == 'cleaning'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'stay', 'updatedAt'])
+          )
+          || (
+            (hasPermission('manageRooms') || canCustomOperate())
+            && existing().status == 'cleaning'
+            && incoming().status == 'available'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+          || (
+            (hasPermission('resetData') || canCustomOperate())
+            && incoming().status == 'available'
+            && !('stay' in incoming())
+            && !('reservation' in incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'stay', 'reservation', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(roomId)
+        && ((isActiveUser() && (hasPermission('manageCatalog') || hasPermission('resetData'))) || canCustomOperate());
+    }
+
+    match /tables/{tableId} {
+      allow get: if isValidId(tableId)
+        && (
+          (isActiveUser() && (hasPermission('managePos') || hasPermission('viewDashboard') || hasPermission('resetData')))
+          || canCustomOperate()
+        );
+      allow list: if (
+          isActiveUser()
+          && (hasPermission('managePos') || hasPermission('viewDashboard') || hasPermission('resetData'))
+        ) || canCustomOperate();
+      allow create: if isValidId(tableId)
+        && isValidTable(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isActiveUser() && (hasPermission('managePos') || hasPermission('resetData')) && incoming().ownerId == request.auth.uid)
+          || (canCustomOperate() && isValidActiveUserRef(incoming().ownerId))
+        );
+      allow update: if isValidId(tableId)
+        && isValidTable(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'items', 'startedAt', 'updatedAt'])
+        && (
+          isAdmin()
+          || hasPermission('managePos')
+          || (
+            hasPermission('resetData')
+            && incoming().status == 'empty'
+            && incoming().items.size() == 0
+            && !('startedAt' in incoming())
+          )
+          || canCustomOperate()
+        );
+      allow delete: if isValidId(tableId)
+        && ((isActiveUser() && hasPermission('resetData')) || canCustomOperate());
+    }
+
+    match /menu/{menuItemId} {
+      allow get: if isValidId(menuItemId)
+        && (
+          (isActiveUser() && (hasPermission('managePos') || hasPermission('manageCatalog') || hasPermission('resetData')))
+          || canCustomOperate()
+        );
+      allow list: if (
+          isActiveUser()
+          && (hasPermission('managePos') || hasPermission('manageCatalog') || hasPermission('resetData'))
+        ) || canCustomOperate();
+      allow create: if isValidId(menuItemId)
+        && isValidMenuItem(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isActiveUser() && (hasPermission('manageCatalog') || hasPermission('resetData')) && incoming().ownerId == request.auth.uid)
+          || (canCustomOperate() && isValidActiveUserRef(incoming().ownerId))
+        );
+      allow update: if isValidId(menuItemId)
+        && isValidMenuItem(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (hasPermission('manageCatalog') || canCustomOperate())
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'price', 'status', 'recipe', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        );
+      allow delete: if isValidId(menuItemId)
+        && ((isActiveUser() && (hasPermission('manageCatalog') || hasPermission('resetData'))) || canCustomOperate());
+    }
+
+    match /invoices/{invoiceId} {
+      allow get: if isValidId(invoiceId)
+        && (
+          (isActiveUser() && (hasPermission('viewInvoices') || hasPermission('viewDashboard') || hasPermission('manageInvoices') || hasPermission('resetData')))
+          || canCustomOperate()
+        );
+      allow list: if (
+          isActiveUser()
+          && (hasPermission('viewInvoices') || hasPermission('viewDashboard') || hasPermission('manageInvoices') || hasPermission('resetData'))
+        ) || canCustomOperate();
+      allow create: if isValidId(invoiceId)
+        && isValidInvoice(incoming())
+        && incoming().createdAt == request.time
+        && (
+          (isActiveUser() && (hasPermission('manageRooms') || hasPermission('managePos') || hasPermission('viewInvoices') || hasPermission('resetData')) && incoming().ownerId == request.auth.uid)
+          || (canCustomOperate() && isValidActiveUserRef(incoming().ownerId))
+        );
+      allow update: if isValidId(invoiceId)
+        && isValidInvoice(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['customerOrTable', 'paymentMethod', 'roomNumber', 'updatedByName', 'updatedAt'])
+        && (hasPermission('manageInvoices') || canCustomOperate());
+      allow delete: if isValidId(invoiceId)
+        && ((isActiveUser() && (hasPermission('manageInvoices') || hasPermission('resetData'))) || canCustomOperate());
+    }
+
+    match /activities/{activityId} {
+      allow get: if isValidId(activityId)
+        && ((isActiveUser() && (hasPermission('viewDashboard') || hasPermission('resetData'))) || canCustomOperate());
+      allow list: if (isActiveUser() && (hasPermission('viewDashboard') || hasPermission('resetData'))) || canCustomOperate();
+      allow create: if isValidId(activityId)
+        && isValidActivity(incoming())
+        && incoming().createdAt == request.time
+        && (
+          (isActiveUser() && (isAdmin() || hasPermission('manageRooms') || hasPermission('managePos') || hasPermission('resetData')) && incoming().ownerId == request.auth.uid)
+          || (canCustomOperate() && isValidActiveUserRef(incoming().ownerId))
+        );
+      allow update: if false;
+      allow delete: if isValidId(activityId)
+        && ((isActiveUser() && hasPermission('resetData')) || canCustomOperate());
+    }
+
+    match /ingredients/{ingredientId} {
+      allow get: if isValidId(ingredientId)
+        && (
+          (isActiveUser() && (
+            hasPermission('manageInventory')
+            || hasPermission('manageCatalog')
+            || hasPermission('managePos')
+            || hasPermission('manageInvoices')
+            || hasPermission('resetData')
+          ))
+          || canCustomOperate()
+        );
+      allow list: if (
+          isActiveUser()
+          && (
+            hasPermission('manageInventory')
+            || hasPermission('manageCatalog')
+            || hasPermission('managePos')
+            || hasPermission('manageInvoices')
+            || hasPermission('resetData')
+          )
+        ) || canCustomOperate();
+      allow create: if isValidId(ingredientId)
+        && isValidIngredient(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isActiveUser() && (hasPermission('manageInventory') || hasPermission('resetData')) && incoming().ownerId == request.auth.uid)
+          || (canCustomOperate() && isValidActiveUserRef(incoming().ownerId))
+        );
+      allow update: if isValidId(ingredientId)
+        && isValidIngredient(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isActiveUser()
+            && (
+              (
+                hasPermission('manageInventory')
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'code', 'name', 'category', 'unit',
+                  'currentStock', 'minStock', 'lastImportPrice', 'defaultSupplierId', 'updatedAt'
+                ])
+              )
+              || (
+                (isAdmin() || hasPermission('managePos') || hasPermission('manageInvoices'))
+                && incoming().diff(existing()).affectedKeys().hasOnly(['currentStock', 'updatedAt'])
+              )
+              || (
+                hasPermission('resetData')
+                && incoming().currentStock == 0
+                && incoming().diff(existing()).affectedKeys().hasOnly(['currentStock', 'updatedAt'])
+              )
+            )
+          )
+          || (
+            canCustomOperate()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'code', 'name', 'category', 'unit',
+              'currentStock', 'minStock', 'lastImportPrice', 'defaultSupplierId', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(ingredientId)
+        && ((isActiveUser() && (hasPermission('manageInventory') || hasPermission('resetData'))) || canCustomOperate());
+    }
+
+    match /suppliers/{supplierId} {
+      allow get: if isValidId(supplierId)
+        && ((isActiveUser() && (hasPermission('manageInventory') || hasPermission('resetData'))) || canCustomOperate());
+      allow list: if (isActiveUser() && (hasPermission('manageInventory') || hasPermission('resetData'))) || canCustomOperate();
+      allow create: if isValidId(supplierId)
+        && isValidSupplier(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isActiveUser() && (hasPermission('manageInventory') || hasPermission('resetData')) && incoming().ownerId == request.auth.uid)
+          || (canCustomOperate() && isValidActiveUserRef(incoming().ownerId))
+        );
+      allow update: if isValidId(supplierId)
+        && isValidSupplier(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (hasPermission('manageInventory') || canCustomOperate())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'phone', 'note', 'commonIngredientIds', 'updatedAt'
+        ]);
+      allow delete: if isValidId(supplierId)
+        && ((isActiveUser() && (hasPermission('manageInventory') || hasPermission('resetData'))) || canCustomOperate());
+    }
+
+    match /inventoryTransactions/{transactionId} {
+      allow get: if isValidId(transactionId)
+        && (
+          (isActiveUser() && (
+            hasPermission('manageInventory')
+            || hasPermission('managePos')
+            || hasPermission('manageInvoices')
+            || hasPermission('resetData')
+          ))
+          || canCustomOperate()
+        );
+      allow list: if (
+          isActiveUser()
+          && (
+            hasPermission('manageInventory')
+            || hasPermission('managePos')
+            || hasPermission('manageInvoices')
+            || hasPermission('resetData')
+          )
+        ) || canCustomOperate();
+      allow create: if isValidId(transactionId)
+        && isValidInventoryTransaction(incoming())
+        && incoming().createdAt == request.time
+        && (
+          (
+            isActiveUser()
+            && incoming().ownerId == request.auth.uid
+            && (
+              isAdmin()
+              || hasPermission('manageInventory')
+              || hasPermission('resetData')
+              || (
+                (hasPermission('managePos') || hasPermission('manageInvoices'))
+                && 'source' in incoming()
+                && incoming().source == 'pos_auto'
+              )
+            )
+          )
+          || (canCustomOperate() && isValidActiveUserRef(incoming().ownerId))
+        );
+      allow update: if false;
+      allow delete: if isValidId(transactionId)
+        && ((isActiveUser() && hasPermission('resetData')) || canCustomOperate());
+    }
+
+    match /settings/{settingId} {
+      allow get: if settingId == 'hotelRules' && (isActiveUser() || canCustomOperate());
+      allow list: if false;
+      allow create: if settingId == 'hotelRules'
+        && isValidHotelRules(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().ownerId == request.auth.uid)
+          || (canCustomOperate() && isValidCustomAdminRef(incoming().ownerId))
+        );
+      allow update: if settingId == 'hotelRules'
+        && isValidHotelRules(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'checkInTime', 'checkOutTime', 'halfDayCutoffTime',
+          'halfDaySurchargePercent', 'lateTier1EndTime', 'lateTier1Percent',
+          'lateTier2EndTime', 'lateTier2Percent', 'lateTier3Percent',
+          'updatedByUid', 'updatedByName', 'updatedAt'
+        ])
+        && (
+          isAdmin()
+          || (canCustomOperate() && 'updatedByUid' in incoming() && isValidCustomAdminRef(incoming().updatedByUid))
+        );
+      allow delete: if false;
+    }
+  }
+}

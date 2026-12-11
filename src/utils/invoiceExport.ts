@@ -42,8 +42,28 @@ export function buildInvoiceHtmlDocument(invoice: Invoice): string {
       </div>`
     : '';
 
+  const surchargeAmount = invoice.surchargeAmount ?? 0;
+  const surchargeRow =
+    surchargeAmount > 0
+      ? `
+            <tr>
+              <td>
+                Phụ thu lưu trú${
+                  invoice.surchargeNote
+                    ? `<div class="muted" style="font-size:11px;margin-top:2px;">${escapeHtml(
+                        invoice.surchargeNote
+                      )}</div>`
+                    : ''
+                }
+              </td>
+              <td class="right mono">-</td>
+              <td class="right mono">-</td>
+              <td class="right mono bold">${escapeHtml(formatVND(surchargeAmount))}</td>
+            </tr>`
+      : '';
+
   const roomSection =
-    invoice.roomAmount > 0
+    invoice.roomAmount > 0 || surchargeAmount > 0
       ? `
       <div class="section">
         <div class="section-title">Chi tiết lưu trú</div>
@@ -57,6 +77,9 @@ export function buildInvoiceHtmlDocument(invoice: Invoice): string {
             </tr>
           </thead>
           <tbody>
+            ${
+              invoice.roomAmount > 0
+                ? `
             <tr>
               <td>Tiền phòng ${escapeHtml(invoice.roomNumber || '')}</td>
               <td class="right mono">${invoice.details.nights || 1}</td>
@@ -64,7 +87,10 @@ export function buildInvoiceHtmlDocument(invoice: Invoice): string {
                 formatVND(invoice.details.pricePerNight || invoice.roomAmount)
               )}</td>
               <td class="right mono bold">${escapeHtml(formatVND(invoice.roomAmount))}</td>
-            </tr>
+            </tr>`
+                : ''
+            }
+            ${surchargeRow}
           </tbody>
         </table>
       </div>
