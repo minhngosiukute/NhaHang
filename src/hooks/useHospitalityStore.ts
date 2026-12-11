@@ -34,6 +34,7 @@ import {
   InventoryTransactionItem,
   Invoice,
   InvoiceDeleteResult,
+  MenuCategory,
   MenuItem,
   MenuRecipeItem,
   OrderItem,
@@ -825,6 +826,15 @@ export function useHospitalityStore(
                   } as MenuItem;
                 })
                 .sort((a, b) => {
+                  const categoryOrder: Record<MenuCategory, number> = {
+                    'Món chính': 0,
+                    'Khai vị': 1,
+                    'Tráng miệng': 2,
+                    'Đồ uống': 3,
+                  };
+                  const orderA = categoryOrder[a.category] ?? 99;
+                  const orderB = categoryOrder[b.category] ?? 99;
+                  if (orderA !== orderB) return orderA - orderB;
                   if (a.category !== b.category) return a.category.localeCompare(b.category, 'vi');
                   return a.name.localeCompare(b.name, 'vi');
                 });

@@ -42,7 +42,13 @@ interface RecipeRowDraft {
 }
 
 const ROOM_TYPES: RoomType[] = ['Standard', 'Deluxe', 'VIP'];
-const MENU_CATEGORIES: MenuCategory[] = ['Khai vị', 'Món chính', 'Đồ uống', 'Tráng miệng'];
+const MENU_CATEGORIES: MenuCategory[] = ['Món chính', 'Khai vị', 'Tráng miệng', 'Đồ uống'];
+const MENU_CATEGORY_ORDER: Record<MenuCategory, number> = {
+  'Món chính': 0,
+  'Khai vị': 1,
+  'Tráng miệng': 2,
+  'Đồ uống': 3,
+};
 
 const ROOM_STATUS_LABELS: Record<Room['status'], string> = {
   available: 'Trống',
@@ -104,11 +110,19 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
 
   const filteredMenu = useMemo(() => {
     const q = menuSearch.trim().toLowerCase();
-    return menu.filter((m) => {
-      if (menuCategoryFilter !== 'Tất cả' && m.category !== menuCategoryFilter) return false;
-      if (q && !m.name.toLowerCase().includes(q)) return false;
-      return true;
-    });
+    return menu
+      .filter((m) => {
+        if (menuCategoryFilter !== 'Tất cả' && m.category !== menuCategoryFilter) return false;
+        if (q && !m.name.toLowerCase().includes(q)) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const orderA = MENU_CATEGORY_ORDER[a.category] ?? 99;
+        const orderB = MENU_CATEGORY_ORDER[b.category] ?? 99;
+        if (orderA !== orderB) return orderA - orderB;
+        if (a.category !== b.category) return a.category.localeCompare(b.category, 'vi');
+        return a.name.localeCompare(b.name, 'vi');
+      });
   }, [menu, menuSearch, menuCategoryFilter]);
 
   // --- Room handlers ---

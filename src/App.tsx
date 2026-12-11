@@ -92,11 +92,11 @@ const SECTION_TITLES: Record<NavSection, { title: string; subtitle: string }> = 
     subtitle: 'Theo dõi doanh thu, công suất phòng và hoạt động nhà hàng trong ngày',
   },
   rooms: {
-    title: 'Quản lý Phòng (Khách sạn)',
+    title: 'Quản lý Phòng',
     subtitle: 'Sơ đồ phòng theo tầng, check-in nhận phòng, ghi nợ ăn uống và check-out',
   },
   pos: {
-    title: 'Quản lý Bàn & Gọi món (Nhà hàng POS)',
+    title: 'Quản lý Bàn & Gọi món',
     subtitle: 'Chọn bàn, gọi món nhanh, thanh toán tại bàn hoặc chuyển về hóa đơn phòng',
   },
   catalog: {

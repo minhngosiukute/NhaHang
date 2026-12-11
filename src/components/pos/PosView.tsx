@@ -48,12 +48,19 @@ interface PosViewProps {
   onOpenInvoice: (invoice: Invoice) => void;
 }
 
+const CATEGORY_ORDER: Record<MenuCategory, number> = {
+  'Món chính': 0,
+  'Khai vị': 1,
+  'Tráng miệng': 2,
+  'Đồ uống': 3,
+};
+
 const CATEGORIES: ('Tất cả' | MenuCategory)[] = [
   'Tất cả',
-  'Khai vị',
   'Món chính',
-  'Đồ uống',
+  'Khai vị',
   'Tráng miệng',
+  'Đồ uống',
 ];
 
 const ZONES: TableZone[] = ['Sảnh chính', 'Sân vườn'];
@@ -89,11 +96,19 @@ export const PosView: React.FC<PosViewProps> = ({
 
   const filteredMenu = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return menu.filter((item) => {
-      if (categoryFilter !== 'Tất cả' && item.category !== categoryFilter) return false;
-      if (q && !item.name.toLowerCase().includes(q)) return false;
-      return true;
-    });
+    return menu
+      .filter((item) => {
+        if (categoryFilter !== 'Tất cả' && item.category !== categoryFilter) return false;
+        if (q && !item.name.toLowerCase().includes(q)) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const orderA = CATEGORY_ORDER[a.category] ?? 99;
+        const orderB = CATEGORY_ORDER[b.category] ?? 99;
+        if (orderA !== orderB) return orderA - orderB;
+        if (a.category !== b.category) return a.category.localeCompare(b.category, 'vi');
+        return a.name.localeCompare(b.name, 'vi');
+      });
   }, [menu, categoryFilter, searchQuery]);
 
   const occupiedRooms = useMemo(
