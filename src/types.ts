@@ -190,6 +190,8 @@ export interface Ingredient {
   name: string;
   category: IngredientCategory;
   unit: string;
+  purchaseUnit?: string;
+  conversionRate?: number;
   currentStock: number;
   minStock: number;
   lastImportPrice: number;

@@ -32,11 +32,12 @@ import {
 import { ConfirmModal } from '../ui/ConfirmModal';
 import { Modal } from '../ui/Modal';
 import {
-  COMMON_UNITS,
   CreateExportSlipPayload,
   CreateImportSlipPayload,
   ExportSlipModal,
+  formatDualStock,
   getTransactionItems,
+  hasDualUnit,
   ImportSlipModal,
   INGREDIENT_CATEGORIES,
   InventorySlipDetailModal,
@@ -52,6 +53,8 @@ interface InventoryViewProps {
     name: string;
     category: IngredientCategory;
     unit: string;
+    purchaseUnit?: string;
+    conversionRate?: number;
     currentStock: number;
     minStock: number;
     lastImportPrice: number;
@@ -64,6 +67,9 @@ interface InventoryViewProps {
       name: string;
       category: IngredientCategory;
       unit: string;
+      purchaseUnit?: string;
+      conversionRate?: number;
+      currentStock?: number;
       minStock: number;
       lastImportPrice: number;
       defaultSupplierId?: string;
@@ -138,6 +144,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [ingName, setIngName] = useState('');
   const [ingCategory, setIngCategory] = useState<IngredientCategory>('Thực phẩm tươi sống');
   const [ingUnit, setIngUnit] = useState('kg');
+  const [ingUnitTouched, setIngUnitTouched] = useState(false);
+  const [ingPurchaseUnit, setIngPurchaseUnit] = useState('');
+  const [ingConversionRate, setIngConversionRate] = useState('');
   const [ingInitialStock, setIngInitialStock] = useState('0');
   const [ingMinStock, setIngMinStock] = useState('2');
   const [ingPrice, setIngPrice] = useState('0');
@@ -286,6 +295,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setIngName('');
     setIngCategory('Thực phẩm tươi sống');
     setIngUnit('kg');
+    setIngUnitTouched(false);
+    setIngPurchaseUnit('');
+    setIngConversionRate('');
     setIngInitialStock('0');
     setIngMinStock('2');
     setIngPrice('0');
@@ -300,12 +312,24 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setIngName(ing.name);
     setIngCategory(ing.category);
     setIngUnit(ing.unit);
+    setIngUnitTouched(true);
+    setIngPurchaseUnit(ing.purchaseUnit || '');
+    setIngConversionRate(
+      ing.conversionRate && ing.conversionRate > 1 ? String(ing.conversionRate) : ''
+    );
     setIngInitialStock(String(ing.currentStock));
     setIngMinStock(String(ing.minStock));
     setIngPrice(String(ing.lastImportPrice));
     setIngSupplierId(ing.defaultSupplierId || '');
     setIngError('');
     setIngModalOpen(true);
+  };
+
+  const handleCategoryChange = (nextCategory: IngredientCategory) => {
+    setIngCategory(nextCategory);
+    if (!editingIng && !ingUnitTouched) {
+      setIngUnit(nextCategory === 'Đồ uống / Pha chế' ? 'lon' : 'kg');
+    }
   };
 
   const handleSaveIngredient = async (e: React.FormEvent) => {
@@ -315,7 +339,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     const code = ingCode.trim();
     const name = ingName.trim();
     const unit = ingUnit.trim();
-    const initialStock = Number(ingInitialStock) || 0;
+    const purchaseUnit = ingPurchaseUnit.trim().slice(0, 30);
+    const hasRateInput = ingConversionRate.trim() !== '';
+    const parsedRate = Number(ingConversionRate);
+    const parsedStock = Number(ingInitialStock);
     const minStock = Number(ingMinStock) || 0;
     const lastPrice = Number(ingPrice) || 0;
 
@@ -328,13 +355,47 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       return;
     }
     if (!unit) {
-      setIngError('Vui lòng nhập đơn vị tính.');
+      setIngError('Vui lòng nhập đơn vị tính cơ bản.');
+      return;
+    }
+    if (!Number.isFinite(parsedStock) || parsedStock < -1000000 || parsedStock > 10000000) {
+      setIngError('Số lượng tồn kho không hợp lệ.');
+      return;
+    }
+    if (!editingIng && parsedStock < 0) {
+      setIngError('Tồn kho ban đầu không được âm.');
+      return;
+    }
+    if (purchaseUnit && purchaseUnit.toLowerCase() === unit.toLowerCase()) {
+      setIngError(
+        `Đơn vị nhập quy đổi ("${purchaseUnit}") không được trùng với đơn vị cơ bản ("${unit}").`
+      );
+      return;
+    }
+    if (purchaseUnit && (!hasRateInput || !Number.isFinite(parsedRate) || parsedRate <= 1)) {
+      setIngError('Hệ số quy đổi phải lớn hơn 1 khi đã nhập đơn vị nhập quy đổi.');
+      return;
+    }
+    if (!purchaseUnit && hasRateInput && parsedRate > 0) {
+      setIngError('Vui lòng nhập tên đơn vị nhập quy đổi (VD: thùng, lốc) hoặc xóa hệ số quy đổi.');
+      return;
+    }
+    if (purchaseUnit && parsedRate > 100000) {
+      setIngError('Hệ số quy đổi tối đa là 100.000.');
       return;
     }
     if (minStock < 0 || lastPrice < 0) {
       setIngError('Định mức tối thiểu và đơn giá không được âm.');
       return;
     }
+
+    const hasDual = Boolean(
+      purchaseUnit &&
+        purchaseUnit.toLowerCase() !== unit.toLowerCase() &&
+        parsedRate > 1
+    );
+    const roundedRate = hasDual ? Math.round(parsedRate * 10000) / 10000 : undefined;
+    const roundedStock = Math.round(parsedStock * 10000) / 10000;
 
     setSavingIng(true);
     try {
@@ -344,6 +405,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           name,
           category: ingCategory,
           unit,
+          ...(hasDual ? { purchaseUnit, conversionRate: roundedRate } : {}),
+          currentStock: roundedStock,
           minStock,
           lastImportPrice: lastPrice,
           ...(ingSupplierId ? { defaultSupplierId: ingSupplierId } : {}),
@@ -355,7 +418,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           name,
           category: ingCategory,
           unit,
-          currentStock: initialStock,
+          ...(hasDual ? { purchaseUnit, conversionRate: roundedRate } : {}),
+          currentStock: roundedStock,
           minStock,
           lastImportPrice: lastPrice,
           ...(ingSupplierId ? { defaultSupplierId: ingSupplierId } : {}),
@@ -706,6 +770,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   const defaultSup = ing.defaultSupplierId
                     ? supplierMap.get(ing.defaultSupplierId)
                     : undefined;
+                  const dualStockText = formatDualStock(ing);
 
                   return (
                     <div key={ing.id} className="p-4 space-y-3">
@@ -720,6 +785,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           <div className="font-semibold text-sm text-slate-900 mt-0.5">
                             {ing.name}
                           </div>
+                          {hasDualUnit(ing) && (
+                            <div className="text-[11px] font-mono text-slate-500 tabular-nums mt-0.5">
+                              Quy đổi: 1 {ing.purchaseUnit} = {formatQuantity(ing.conversionRate!)}{' '}
+                              {ing.unit}
+                            </div>
+                          )}
                         </div>
 
                         <span
@@ -750,6 +821,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           >
                             {formatQuantity(ing.currentStock)} {ing.unit}
                           </div>
+                          {dualStockText && (
+                            <div className="text-[11px] font-mono text-slate-500 tabular-nums mt-0.5">
+                              {dualStockText}
+                            </div>
+                          )}
                         </div>
                         <div>
                           <div className="text-[11px] text-slate-500">Định mức cảnh báo</div>
@@ -760,7 +836,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         <div>
                           <div className="text-[11px] text-slate-500">Giá nhập gần nhất</div>
                           <div className="font-mono font-medium text-slate-800 tabular-nums whitespace-nowrap mt-0.5">
-                            {ing.lastImportPrice > 0 ? formatVND(ing.lastImportPrice) : '—'}
+                            {ing.lastImportPrice > 0
+                              ? `${formatVND(ing.lastImportPrice)}/${ing.unit}`
+                              : '—'}
                           </div>
                         </div>
                         <div className="min-w-0">
@@ -909,6 +987,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       const defaultSup = ing.defaultSupplierId
                         ? supplierMap.get(ing.defaultSupplierId)
                         : undefined;
+                      const dualStockText = formatDualStock(ing);
 
                       return (
                         <tr key={ing.id} className="hover:bg-slate-50/80 transition-colors">
@@ -920,7 +999,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                             <div className="text-xs text-slate-500 mt-0.5">{ing.category}</div>
                           </td>
                           <td className="px-4 py-3.5 text-slate-700 whitespace-nowrap">
-                            {ing.unit}
+                            <div>{ing.unit}</div>
+                            {hasDualUnit(ing) && (
+                              <div className="text-[11px] font-mono text-slate-500 tabular-nums mt-0.5">
+                                1 {ing.purchaseUnit} = {formatQuantity(ing.conversionRate!)}{' '}
+                                {ing.unit}
+                              </div>
+                            )}
                           </td>
                           <td className="px-4 py-3.5 text-right whitespace-nowrap">
                             <div
@@ -934,6 +1019,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                             >
                               {formatQuantity(ing.currentStock)} {ing.unit}
                             </div>
+                            {dualStockText && (
+                              <div className="text-[11px] font-mono text-slate-500 tabular-nums mt-0.5">
+                                {dualStockText}
+                              </div>
+                            )}
                             <div
                               className={`text-[11px] font-medium mt-0.5 ${
                                 isEmpty
@@ -962,7 +1052,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                             {formatQuantity(ing.minStock)} {ing.unit}
                           </td>
                           <td className="px-4 py-3.5 text-right font-mono text-xs font-medium text-slate-800 tabular-nums whitespace-nowrap">
-                            {ing.lastImportPrice > 0 ? formatVND(ing.lastImportPrice) : '—'}
+                            {ing.lastImportPrice > 0
+                              ? `${formatVND(ing.lastImportPrice)}/${ing.unit}`
+                              : '—'}
                           </td>
                           <td className="px-4 py-3.5 text-xs text-slate-600 text-center whitespace-nowrap">
                             {defaultSup ? (
@@ -1728,7 +1820,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               <label className="block text-xs font-medium text-slate-700 mb-1.5">Danh mục</label>
               <select
                 value={ingCategory}
-                onChange={(e) => setIngCategory(e.target.value as IngredientCategory)}
+                onChange={(e) => handleCategoryChange(e.target.value as IngredientCategory)}
                 className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-700"
               >
                 {INGREDIENT_CATEGORIES.map((cat) => (
@@ -1741,53 +1833,189 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Đơn vị tính *
+                Đơn vị cơ bản *
               </label>
               <input
                 type="text"
-                list="ing-units-datalist"
                 value={ingUnit}
-                onChange={(e) => setIngUnit(e.target.value)}
-                placeholder="kg, thùng, chai, gói..."
+                onChange={(e) => {
+                  setIngUnit(e.target.value);
+                  setIngUnitTouched(true);
+                }}
+                placeholder="lon, chai, kg, gói..."
                 className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
               />
-              <datalist id="ing-units-datalist">
-                {COMMON_UNITS.map((u) => (
-                  <option key={u} value={u} />
-                ))}
-              </datalist>
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {(['lon', 'chai', 'thùng', 'kg', 'lít', 'gói', 'hộp'] as const).map((unitOpt) => {
+                  const active = ingUnit.trim().toLowerCase() === unitOpt.toLowerCase();
+                  return (
+                    <button
+                      key={unitOpt}
+                      type="button"
+                      onClick={() => {
+                        setIngUnit(unitOpt);
+                        setIngUnitTouched(true);
+                      }}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+                        active
+                          ? 'bg-teal-700 text-white border-teal-700'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {unitOpt}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            {!editingIng ? (
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Tồn kho ban đầu
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  value={ingInitialStock}
-                  onChange={(e) => setIngInitialStock(e.target.value)}
-                  className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
-                />
-              </div>
-            ) : (
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  Tồn kho hiện tại
-                </label>
-                <div className="px-3.5 py-2.5 text-sm font-mono font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-lg tabular-nums">
-                  {formatQuantity(editingIng.currentStock)} {editingIng.unit}
+          {(() => {
+            const trimmedBase = ingUnit.trim();
+            const trimmedPurchase = ingPurchaseUnit.trim();
+            const rateNum = Number(ingConversionRate);
+            const isDuplicate = Boolean(
+              trimmedBase &&
+                trimmedPurchase &&
+                trimmedBase.toLowerCase() === trimmedPurchase.toLowerCase()
+            );
+            const isValidDualPreview = Boolean(
+              !isDuplicate && trimmedPurchase && Number.isFinite(rateNum) && rateNum > 1
+            );
+
+            return (
+              <div
+                className={`border rounded-lg p-3.5 space-y-3 ${
+                  isDuplicate
+                    ? 'bg-red-50/60 border-red-300'
+                    : 'bg-slate-50 border-slate-200'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-800">
+                    Đơn vị nhập quy đổi (tùy chọn)
+                  </span>
+                  {isValidDualPreview && (
+                    <span className="text-[11px] font-mono font-medium text-teal-800 tabular-nums">
+                      1 {trimmedPurchase} = {formatQuantity(rateNum)} {trimmedBase || 'đv'}
+                    </span>
+                  )}
                 </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Đơn vị lớn (khi nhập thùng/lốc)
+                    </label>
+                    <input
+                      type="text"
+                      value={ingPurchaseUnit}
+                      onChange={(e) => setIngPurchaseUnit(e.target.value)}
+                      placeholder="VD: thùng, lốc, hộp..."
+                      className={`w-full px-3 py-2 text-sm border rounded-lg bg-white focus:outline-none ${
+                        isDuplicate
+                          ? 'border-red-400 focus:border-red-600'
+                          : 'border-slate-200 focus:border-teal-700'
+                      }`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Hệ số quy đổi (SL {trimmedBase || 'cơ bản'} / 1{' '}
+                      {trimmedPurchase || 'đv lớn'})
+                    </label>
+                    <input
+                      type="number"
+                      min="1.0001"
+                      step="any"
+                      value={ingConversionRate}
+                      onChange={(e) => setIngConversionRate(e.target.value)}
+                      placeholder="VD: 24, 20, 6..."
+                      className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-700"
+                    />
+                  </div>
+                </div>
+
+                {isDuplicate && (
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-red-700">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Đơn vị nhập quy đổi không được trùng với đơn vị cơ bản (&ldquo;{trimmedBase}
+                      &rdquo;).
+                    </span>
+                  </div>
+                )}
+
+                {isValidDualPreview && Number(ingPrice) > 0 && (
+                  <div className="text-[11px] font-mono text-slate-600 tabular-nums">
+                    Giá tham khảo theo {trimmedPurchase}: ≈{' '}
+                    <span className="font-semibold text-slate-800">
+                      {formatVND(Math.round(Number(ingPrice) * rateNum))}
+                    </span>
+                    /{trimmedPurchase}
+                  </div>
+                )}
               </div>
-            )}
+            );
+          })()}
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-start">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                {editingIng ? 'Tồn kho hiện tại' : 'Tồn kho ban đầu'} ({ingUnit.trim() || 'đv'})
+              </label>
+              <input
+                type="number"
+                min={editingIng ? undefined : '0'}
+                step="any"
+                value={ingInitialStock}
+                onChange={(e) => setIngInitialStock(e.target.value)}
+                className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
+              />
+              {editingIng && (
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Chỉ sửa khi kiểm kê hoặc đổi đơn vị
+                </p>
+              )}
+              {(() => {
+                const previewUnit = ingUnit.trim();
+                const previewPurchase = ingPurchaseUnit.trim();
+                const previewRate = Number(ingConversionRate);
+                const previewStock = Number(ingInitialStock);
+                if (
+                  !previewUnit ||
+                  !previewPurchase ||
+                  previewUnit.toLowerCase() === previewPurchase.toLowerCase() ||
+                  !Number.isFinite(previewRate) ||
+                  previewRate <= 1 ||
+                  !Number.isFinite(previewStock) ||
+                  previewStock === 0
+                ) {
+                  return null;
+                }
+                const liveDual = formatDualStock({
+                  ...(editingIng || {
+                    id: '',
+                    code: '',
+                    name: '',
+                    category: ingCategory,
+                    minStock: 0,
+                    lastImportPrice: 0,
+                  }),
+                  unit: previewUnit,
+                  purchaseUnit: previewPurchase,
+                  conversionRate: previewRate,
+                  currentStock: previewStock,
+                });
+                return liveDual ? (
+                  <p className="mt-1 text-[11px] font-mono text-teal-800 tabular-nums">{liveDual}</p>
+                ) : null;
+              })()}
+            </div>
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Định mức cảnh báo
+                Định mức cảnh báo ({ingUnit.trim() || 'đv'})
               </label>
               <input
                 type="number"
@@ -1801,12 +2029,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Giá nhập tham khảo
+                Giá nhập/{ingUnit.trim() || 'đv'}
               </label>
               <input
                 type="number"
                 min="0"
-                step="1000"
+                step="1"
                 value={ingPrice}
                 onChange={(e) => setIngPrice(e.target.value)}
                 className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"

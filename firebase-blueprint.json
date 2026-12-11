@@ -501,6 +501,14 @@
           "minLength": 1,
           "maxLength": 30
         },
+        "purchaseUnit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "conversionRate": {
+          "type": "number"
+        },
         "currentStock": {
           "type": "number"
         },

@@ -402,7 +402,7 @@ service cloud.firestore {
           'currentStock', 'minStock', 'lastImportPrice', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'code', 'name', 'category', 'unit',
+          'ownerId', 'code', 'name', 'category', 'unit', 'purchaseUnit', 'conversionRate',
           'currentStock', 'minStock', 'lastImportPrice', 'defaultSupplierId', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && isValidId(data.ownerId)
@@ -416,6 +416,8 @@ service cloud.firestore {
           'Khác'
         ]
         && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30
+        && (!('purchaseUnit' in data) || (data.purchaseUnit is string && data.purchaseUnit.size() >= 1 && data.purchaseUnit.size() <= 30))
+        && (!('conversionRate' in data) || (data.conversionRate is number && data.conversionRate > 1 && data.conversionRate <= 100000))
         && data.currentStock is number && data.currentStock >= -1000000 && data.currentStock <= 10000000
         && data.minStock is number && data.minStock >= 0 && data.minStock <= 10000000
         && data.lastImportPrice is number && data.lastImportPrice >= 0 && data.lastImportPrice <= 100000000
@@ -912,7 +914,7 @@ service cloud.firestore {
               (
                 hasPermission('manageInventory')
                 && incoming().diff(existing()).affectedKeys().hasOnly([
-                  'code', 'name', 'category', 'unit',
+                  'code', 'name', 'category', 'unit', 'purchaseUnit', 'conversionRate',
                   'currentStock', 'minStock', 'lastImportPrice', 'defaultSupplierId', 'updatedAt'
                 ])
               )
@@ -930,7 +932,7 @@ service cloud.firestore {
           || (
             canCustomOperate()
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'code', 'name', 'category', 'unit',
+              'code', 'name', 'category', 'unit', 'purchaseUnit', 'conversionRate',
               'currentStock', 'minStock', 'lastImportPrice', 'defaultSupplierId', 'updatedAt'
             ])
           )

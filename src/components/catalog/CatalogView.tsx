@@ -782,7 +782,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
             <input
               type="number"
               min={50000}
-              step={50000}
+              step={100}
               value={roomPrice}
               onChange={(e) => setRoomPrice(Number(e.target.value) || 0)}
               className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"
@@ -872,7 +872,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
             <input
               type="number"
               min={5000}
-              step={5000}
+              step={100}
               value={dishPrice}
               onChange={(e) => setDishPrice(Number(e.target.value) || 0)}
               className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:border-teal-700"

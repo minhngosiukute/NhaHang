@@ -338,6 +338,12 @@ function buildDatasetOps(
   }
 
   for (const ing of dataset.ingredients) {
+    const cleanPurchaseUnit = ing.purchaseUnit?.trim().slice(0, 30) || '';
+    const cleanRate =
+      typeof ing.conversionRate === 'number' && Number.isFinite(ing.conversionRate)
+        ? roundQty(ing.conversionRate)
+        : 0;
+    const hasDual = Boolean(cleanPurchaseUnit && cleanRate > 1 && cleanRate <= 100000);
     ops.push((batch) =>
       batch.set(doc(db, 'ingredients', ing.id), {
         ownerId: uid,
@@ -345,6 +351,7 @@ function buildDatasetOps(
         name: ing.name.slice(0, 120),
         category: ing.category,
         unit: ing.unit.slice(0, 30),
+        ...(hasDual ? { purchaseUnit: cleanPurchaseUnit, conversionRate: cleanRate } : {}),
         currentStock: roundQty(Number(ing.currentStock) || 0),
         minStock: Math.max(0, roundQty(Number(ing.minStock) || 0)),
         lastImportPrice: Math.max(0, Number(ing.lastImportPrice) || 0),
@@ -433,6 +440,12 @@ function buildInventoryDatasetOps(
   }
 
   for (const ing of invData.ingredients) {
+    const cleanPurchaseUnit = ing.purchaseUnit?.trim().slice(0, 30) || '';
+    const cleanRate =
+      typeof ing.conversionRate === 'number' && Number.isFinite(ing.conversionRate)
+        ? roundQty(ing.conversionRate)
+        : 0;
+    const hasDual = Boolean(cleanPurchaseUnit && cleanRate > 1 && cleanRate <= 100000);
     ops.push((batch) =>
       batch.set(doc(db, 'ingredients', ing.id), {
         ownerId: uid,
@@ -440,6 +453,7 @@ function buildInventoryDatasetOps(
         name: ing.name.slice(0, 120),
         category: ing.category,
         unit: ing.unit.slice(0, 30),
+        ...(hasDual ? { purchaseUnit: cleanPurchaseUnit, conversionRate: cleanRate } : {}),
         currentStock: roundQty(Number(ing.currentStock) || 0),
         minStock: Math.max(0, roundQty(Number(ing.minStock) || 0)),
         lastImportPrice: Math.max(0, Number(ing.lastImportPrice) || 0),
@@ -923,12 +937,23 @@ export function useHospitalityStore(
               const ingredients: Ingredient[] = snap.docs
                 .map((d) => {
                   const data = d.data();
+                  const purchaseUnit =
+                    typeof data.purchaseUnit === 'string' && data.purchaseUnit.trim()
+                      ? data.purchaseUnit.trim()
+                      : '';
+                  const conversionRate =
+                    typeof data.conversionRate === 'number' && data.conversionRate > 1
+                      ? data.conversionRate
+                      : 0;
                   return {
                     id: d.id,
                     code: String(data.code),
                     name: String(data.name),
                     category: data.category as IngredientCategory,
                     unit: String(data.unit),
+                    ...(purchaseUnit && conversionRate > 1
+                      ? { purchaseUnit, conversionRate }
+                      : {}),
                     currentStock: Number(data.currentStock) || 0,
                     minStock: Number(data.minStock) || 0,
                     lastImportPrice: Number(data.lastImportPrice) || 0,
@@ -2063,6 +2088,8 @@ export function useHospitalityStore(
     name: string;
     category: IngredientCategory;
     unit: string;
+    purchaseUnit?: string;
+    conversionRate?: number;
     currentStock: number;
     minStock: number;
     lastImportPrice: number;
@@ -2078,7 +2105,19 @@ export function useHospitalityStore(
     const unit = payload.unit.trim().slice(0, 30);
     if (!name || !unit) return null;
 
-    const currentStock = roundQty(Number(payload.currentStock) || 0);
+    const cleanPurchaseUnit = payload.purchaseUnit?.trim().slice(0, 30) || '';
+    const cleanConversionRate =
+      typeof payload.conversionRate === 'number' && Number.isFinite(payload.conversionRate)
+        ? roundQty(payload.conversionRate)
+        : 0;
+    const hasDual = Boolean(
+      cleanPurchaseUnit &&
+        cleanPurchaseUnit.toLowerCase() !== unit.toLowerCase() &&
+        cleanConversionRate > 1 &&
+        cleanConversionRate <= 100000
+    );
+
+    const currentStock = Math.max(-1000000, Math.min(10000000, roundQty(Number(payload.currentStock) || 0)));
     const minStock = Math.max(0, roundQty(Number(payload.minStock) || 0));
     const lastImportPrice = Math.max(0, Math.round(Number(payload.lastImportPrice) || 0));
     const defaultSupplierId = payload.defaultSupplierId?.trim().slice(0, 128) || '';
@@ -2089,6 +2128,7 @@ export function useHospitalityStore(
       name,
       category: payload.category,
       unit,
+      ...(hasDual ? { purchaseUnit: cleanPurchaseUnit, conversionRate: cleanConversionRate } : {}),
       currentStock,
       minStock,
       lastImportPrice,
@@ -2102,6 +2142,7 @@ export function useHospitalityStore(
         name,
         category: payload.category,
         unit,
+        ...(hasDual ? { purchaseUnit: cleanPurchaseUnit, conversionRate: cleanConversionRate } : {}),
         currentStock,
         minStock,
         lastImportPrice,
@@ -2123,6 +2164,9 @@ export function useHospitalityStore(
       name: string;
       category: IngredientCategory;
       unit: string;
+      purchaseUnit?: string;
+      conversionRate?: number;
+      currentStock?: number;
       minStock: number;
       lastImportPrice: number;
       defaultSupplierId?: string;
@@ -2131,13 +2175,39 @@ export function useHospitalityStore(
     if (!uid) return;
     const target = state.ingredients.find((i) => i.id === ingredientId);
     if (!target) return;
+    const cleanUnit = payload.unit.trim().slice(0, 30);
+    if (!cleanUnit) return;
     const trimmedSupplier = payload.defaultSupplierId?.trim() || '';
+    const cleanPurchaseUnit = payload.purchaseUnit?.trim().slice(0, 30) || '';
+    const cleanConversionRate =
+      typeof payload.conversionRate === 'number' && Number.isFinite(payload.conversionRate)
+        ? roundQty(payload.conversionRate)
+        : 0;
+    const hasDual = Boolean(
+      cleanPurchaseUnit &&
+        cleanPurchaseUnit.toLowerCase() !== cleanUnit.toLowerCase() &&
+        cleanConversionRate > 1 &&
+        cleanConversionRate <= 100000
+    );
+    const hasStockUpdate =
+      typeof payload.currentStock === 'number' && Number.isFinite(payload.currentStock);
+    const cleanCurrentStock = hasStockUpdate
+      ? Math.max(-1000000, Math.min(10000000, roundQty(payload.currentStock!)))
+      : target.currentStock;
+
     try {
       await updateDoc(doc(db, 'ingredients', ingredientId), {
         code: payload.code.trim().slice(0, 32),
         name: payload.name.trim().slice(0, 120),
         category: payload.category,
-        unit: payload.unit.trim().slice(0, 30),
+        unit: cleanUnit,
+        ...(hasDual
+          ? { purchaseUnit: cleanPurchaseUnit, conversionRate: cleanConversionRate }
+          : {
+              ...(target.purchaseUnit !== undefined ? { purchaseUnit: deleteField() } : {}),
+              ...(target.conversionRate !== undefined ? { conversionRate: deleteField() } : {}),
+            }),
+        ...(hasStockUpdate ? { currentStock: cleanCurrentStock } : {}),
         minStock: Math.max(0, roundQty(Number(payload.minStock) || 0)),
         lastImportPrice: Math.max(0, Number(payload.lastImportPrice) || 0),
         ...(trimmedSupplier
@@ -2256,7 +2326,12 @@ export function useHospitalityStore(
       const qty = roundQty(Number(rawItem.quantity) || 0);
       if (!Number.isFinite(qty) || qty <= 0) continue;
       const unitPrice = Math.max(0, Math.round(Number(rawItem.unitPrice) || 0));
-      const subtotal = Math.round(qty * unitPrice);
+      const subtotal =
+        typeof rawItem.subtotal === 'number' &&
+        Number.isFinite(rawItem.subtotal) &&
+        rawItem.subtotal >= 0
+          ? Math.min(10_000_000_000, Math.round(rawItem.subtotal))
+          : Math.round(qty * unitPrice);
 
       const prev = mergedMap.get(existing.id);
       if (prev) {
@@ -2316,7 +2391,7 @@ export function useHospitalityStore(
 
       batch.update(doc(db, 'ingredients', ing.id), {
         currentStock: stockAfter,
-        lastImportPrice: lastUnitPrice,
+        lastImportPrice: effectiveUnitPrice,
         ...(!ing.defaultSupplierId && supplier ? { defaultSupplierId: supplier.id } : {}),
         updatedAt: serverTimestamp(),
       });

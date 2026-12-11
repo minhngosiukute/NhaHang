@@ -75,6 +75,38 @@ function roundQty(val: number): number {
   return Math.round(val * 10000) / 10000;
 }
 
+export function hasDualUnit(ing?: Ingredient | null): boolean {
+  return Boolean(
+    ing &&
+      ing.purchaseUnit?.trim() &&
+      typeof ing.conversionRate === 'number' &&
+      Number.isFinite(ing.conversionRate) &&
+      ing.conversionRate > 1
+  );
+}
+
+export function formatDualStock(ing: Ingredient): string | null {
+  if (!hasDualUnit(ing)) return null;
+  const rate = ing.conversionRate!;
+  const purchaseUnit = ing.purchaseUnit!.trim();
+  const stock = ing.currentStock;
+  if (stock === 0) return null;
+
+  const isNeg = stock < 0;
+  const abs = Math.abs(stock);
+  const packs = Math.floor(abs / rate);
+  const rem = roundQty(abs - packs * rate);
+  const sign = isNeg ? '-' : '';
+
+  if (packs > 0 && rem > 0) {
+    return `= ${sign}${formatQuantity(packs)} ${purchaseUnit} + ${formatQuantity(rem)} ${ing.unit}`;
+  }
+  if (packs > 0) {
+    return `= ${sign}${formatQuantity(packs)} ${purchaseUnit}`;
+  }
+  return `= ${sign}0 ${purchaseUnit} + ${formatQuantity(rem)} ${ing.unit}`;
+}
+
 // ============================================================================
 // 1. MULTI-ITEM IMPORT SLIP MODAL
 // ============================================================================
@@ -83,6 +115,26 @@ interface ImportRowDraft {
   ingredientId: string;
   quantity: string;
   unitPrice: string;
+  unitMode: 'base' | 'purchase';
+  conversionRate: string;
+}
+
+function buildImportRowDraft(ing: Ingredient): ImportRowDraft {
+  const dual = hasDualUnit(ing);
+  const rate = dual ? ing.conversionRate! : 1;
+  const defaultPrice =
+    ing.lastImportPrice > 0
+      ? String(dual ? Math.round(ing.lastImportPrice * rate) : ing.lastImportPrice)
+      : '0';
+
+  return {
+    key: generateId('imp_row'),
+    ingredientId: ing.id,
+    quantity: '1',
+    unitPrice: defaultPrice,
+    unitMode: dual ? 'purchase' : 'base',
+    conversionRate: dual ? String(rate) : '',
+  };
 }
 
 export interface CreateImportSlipPayload {
@@ -91,6 +143,7 @@ export interface CreateImportSlipPayload {
     ingredientId: string;
     quantity: number;
     unitPrice: number;
+    subtotal?: number;
   }>;
   occurredAt: string;
   note?: string;
@@ -109,6 +162,8 @@ interface ImportSlipModalProps {
     name: string;
     category: IngredientCategory;
     unit: string;
+    purchaseUnit?: string;
+    conversionRate?: number;
     currentStock: number;
     minStock: number;
     lastImportPrice: number;
@@ -147,6 +202,8 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
   const [newName, setNewName] = useState('');
   const [newCategory, setNewCategory] = useState<IngredientCategory>('Thực phẩm tươi sống');
   const [newUnit, setNewUnit] = useState('kg');
+  const [newPurchaseUnit, setNewPurchaseUnit] = useState('');
+  const [newConversionRate, setNewConversionRate] = useState('');
   const [newMinStock, setNewMinStock] = useState('2');
   const [newImportPrice, setNewImportPrice] = useState('0');
   const [creatingIng, setCreatingIng] = useState(false);
@@ -158,18 +215,7 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
       ? ingredients.find((i) => i.id === initialIngredientId)
       : ingredients[0];
 
-    setRows(
-      preIng
-        ? [
-            {
-              key: generateId('imp_row'),
-              ingredientId: preIng.id,
-              quantity: '1',
-              unitPrice: preIng.lastImportPrice > 0 ? String(preIng.lastImportPrice) : '0',
-            },
-          ]
-        : []
-    );
+    setRows(preIng ? [buildImportRowDraft(preIng)] : []);
 
     const resolvedSupplier = initialSupplierId || preIng?.defaultSupplierId || '';
     setSupplierId(resolvedSupplier);
@@ -182,6 +228,8 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
     setNewName('');
     setNewCategory('Thực phẩm tươi sống');
     setNewUnit('kg');
+    setNewPurchaseUnit('');
+    setNewConversionRate('');
     setNewMinStock('2');
     setNewImportPrice('0');
     setQuickError('');
@@ -209,15 +257,7 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
     const usedIds = new Set(rows.map((r) => r.ingredientId).filter(Boolean));
     const nextIng = ingredients.find((ing) => !usedIds.has(ing.id));
     if (!nextIng) return;
-    setRows((prev) => [
-      ...prev,
-      {
-        key: generateId('imp_row'),
-        ingredientId: nextIng.id,
-        quantity: '1',
-        unitPrice: nextIng.lastImportPrice > 0 ? String(nextIng.lastImportPrice) : '0',
-      },
-    ]);
+    setRows((prev) => [...prev, buildImportRowDraft(nextIng)]);
     setError('');
   };
 
@@ -229,15 +269,20 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
   const handleSelectRowIngredient = (key: string, nextIngId: string) => {
     const ing = ingredientMap.get(nextIngId);
     setRows((prev) =>
-      prev.map((row) =>
-        row.key === key
-          ? {
-              ...row,
-              ingredientId: nextIngId,
-              unitPrice: ing && ing.lastImportPrice > 0 ? String(ing.lastImportPrice) : '0',
-            }
-          : row
-      )
+      prev.map((row) => {
+        if (row.key !== key) return row;
+        if (!ing) {
+          return {
+            ...row,
+            ingredientId: nextIngId,
+            unitPrice: '0',
+            unitMode: 'base',
+            conversionRate: '',
+          };
+        }
+        const nextDraft = buildImportRowDraft(ing);
+        return { ...nextDraft, key: row.key, quantity: row.quantity || '1' };
+      })
     );
     if (!supplierId && ing?.defaultSupplierId) {
       setSupplierId(ing.defaultSupplierId);
@@ -245,8 +290,45 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
     setError('');
   };
 
-  const handleUpdateRow = (key: string, patch: Partial<Pick<ImportRowDraft, 'quantity' | 'unitPrice'>>) => {
+  const handleUpdateRow = (
+    key: string,
+    patch: Partial<Pick<ImportRowDraft, 'quantity' | 'unitPrice' | 'conversionRate'>>
+  ) => {
     setRows((prev) => prev.map((row) => (row.key === key ? { ...row, ...patch } : row)));
+    setError('');
+  };
+
+  const handleSwitchRowUnitMode = (key: string, nextMode: 'base' | 'purchase') => {
+    setRows((prev) =>
+      prev.map((row) => {
+        if (row.key !== key || row.unitMode === nextMode) return row;
+        const ing = ingredientMap.get(row.ingredientId);
+        const rate = Math.max(
+          1,
+          Number(row.conversionRate) || (ing?.conversionRate && ing.conversionRate > 1 ? ing.conversionRate : 1)
+        );
+        const curPrice = Math.max(0, Number(row.unitPrice) || 0);
+        const convertedPrice =
+          curPrice > 0
+            ? nextMode === 'purchase'
+              ? Math.round(curPrice * rate)
+              : Math.round(curPrice / rate)
+            : ing && ing.lastImportPrice > 0
+              ? nextMode === 'purchase'
+                ? Math.round(ing.lastImportPrice * rate)
+                : Math.round(ing.lastImportPrice)
+              : 0;
+        return {
+          ...row,
+          unitMode: nextMode,
+          conversionRate:
+            nextMode === 'purchase' && (!row.conversionRate || Number(row.conversionRate) <= 1)
+              ? String(ing?.conversionRate || rate)
+              : row.conversionRate,
+          unitPrice: String(convertedPrice),
+        };
+      })
+    );
     setError('');
   };
 
@@ -263,28 +345,12 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
       }
 
       const emptyIdx = prev.findIndex((r) => !r.ingredientId);
+      const draft = buildImportRowDraft(ing);
       if (emptyIdx >= 0) {
-        return prev.map((r, idx) =>
-          idx === emptyIdx
-            ? {
-                ...r,
-                ingredientId: ing.id,
-                quantity: '1',
-                unitPrice: ing.lastImportPrice > 0 ? String(ing.lastImportPrice) : '0',
-              }
-            : r
-        );
+        return prev.map((r, idx) => (idx === emptyIdx ? { ...draft, key: r.key } : r));
       }
 
-      return [
-        ...prev,
-        {
-          key: generateId('imp_row'),
-          ingredientId: ing.id,
-          quantity: '1',
-          unitPrice: ing.lastImportPrice > 0 ? String(ing.lastImportPrice) : '0',
-        },
-      ];
+      return [...prev, draft];
     });
   };
 
@@ -292,6 +358,9 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
     setQuickError('');
     const trimmedName = newName.trim();
     const trimmedUnit = newUnit.trim();
+    const trimmedPurchaseUnit = newPurchaseUnit.trim();
+    const hasRateInput = newConversionRate.trim() !== '';
+    const parsedRate = Number(newConversionRate);
     const minStockNum = Math.max(0, Number(newMinStock) || 0);
     const priceNum = Math.max(0, Number(newImportPrice) || 0);
 
@@ -300,9 +369,23 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
       return;
     }
     if (!trimmedUnit) {
-      setQuickError('Vui lòng nhập đơn vị tính.');
+      setQuickError('Vui lòng nhập đơn vị tính cơ bản.');
       return;
     }
+    if (trimmedPurchaseUnit && (!hasRateInput || !Number.isFinite(parsedRate) || parsedRate <= 1)) {
+      setQuickError('Hệ số quy đổi phải lớn hơn 1 khi đã nhập đơn vị quy đổi.');
+      return;
+    }
+    if (!trimmedPurchaseUnit && hasRateInput && parsedRate > 0) {
+      setQuickError('Vui lòng nhập tên đơn vị quy đổi (VD: thùng, lốc) hoặc xóa hệ số.');
+      return;
+    }
+    if (trimmedPurchaseUnit && parsedRate > 100000) {
+      setQuickError('Hệ số quy đổi tối đa là 100.000.');
+      return;
+    }
+
+    const hasDual = Boolean(trimmedPurchaseUnit && parsedRate > 1);
 
     setCreatingIng(true);
     try {
@@ -311,6 +394,7 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
         name: trimmedName,
         category: newCategory,
         unit: trimmedUnit,
+        ...(hasDual ? { purchaseUnit: trimmedPurchaseUnit, conversionRate: roundQty(parsedRate) } : {}),
         currentStock: 0,
         minStock: minStockNum,
         lastImportPrice: priceNum,
@@ -320,25 +404,24 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
       if (created) {
         setRows((prev) => {
           const emptyIdx = prev.findIndex((r) => !r.ingredientId);
-          const newRow: ImportRowDraft = {
-            key: generateId('imp_row'),
-            ingredientId: created.id,
-            quantity: '1',
-            unitPrice: String(priceNum),
-          };
+          const newRow = buildImportRowDraft(created);
           if (emptyIdx >= 0) {
-            return prev.map((r, idx) => (idx === emptyIdx ? newRow : r));
+            return prev.map((r, idx) => (idx === emptyIdx ? { ...newRow, key: r.key } : r));
           }
           return [...prev, newRow];
         });
         setQuickCreateOpen(false);
         setNewCode(generateIngredientCode(ingredients.length + 1));
         setNewName('');
+        setNewPurchaseUnit('');
+        setNewConversionRate('');
         setNewImportPrice('0');
         onShowToast(
           'success',
           `Đã tạo và thêm "${created.name}" vào phiếu`,
-          `Mã: ${created.code} · ĐVT: ${created.unit}`
+          hasDual
+            ? `Mã: ${created.code} · 1 ${created.purchaseUnit} = ${formatQuantity(created.conversionRate!)} ${created.unit}`
+            : `Mã: ${created.code} · ĐVT: ${created.unit}`
         );
       }
     } finally {
@@ -356,12 +439,18 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
       const ing = ingredientMap.get(row.ingredientId);
       const qty = Number(row.quantity) || 0;
       const price = Number(row.unitPrice) || 0;
+      const isPurchase = Boolean(ing && hasDualUnit(ing) && row.unitMode === 'purchase');
+      const rate = isPurchase ? Math.max(0, Number(row.conversionRate) || 0) : 1;
+      const baseQty = isPurchase ? roundQty(qty * rate) : roundQty(qty);
+
       if (ing) {
         validCount += 1;
         units.add(ing.unit);
       }
       if (qty > 0) {
-        totalQty = roundQty(totalQty + qty);
+        if (baseQty > 0) {
+          totalQty = roundQty(totalQty + baseQty);
+        }
         totalValue += Math.max(0, Math.round(qty * Math.max(0, price)));
       }
     }
@@ -385,6 +474,7 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
 
     const seen = new Set<string>();
     const itemsPayload: CreateImportSlipPayload['items'] = [];
+    const conversionNotes: string[] = [];
 
     for (const row of rows) {
       const ing = ingredientMap.get(row.ingredientId);
@@ -409,11 +499,33 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
         return;
       }
 
+      const isPurchase = Boolean(hasDualUnit(ing) && row.unitMode === 'purchase');
+      let rateNum = 1;
+      if (isPurchase) {
+        rateNum = Number(row.conversionRate);
+        if (!Number.isFinite(rateNum) || rateNum <= 1 || rateNum > 100000) {
+          setError(`Hệ số quy đổi cho "${ing.name}" phải lớn hơn 1.`);
+          return;
+        }
+        rateNum = roundQty(rateNum);
+      }
+
+      const baseQty = isPurchase ? roundQty(qtyNum * rateNum) : roundQty(qtyNum);
+      const subtotal = Math.round(qtyNum * priceNum);
+      const baseUnitPrice = baseQty > 0 ? Math.round(subtotal / baseQty) : Math.round(priceNum);
+
       itemsPayload.push({
         ingredientId: ing.id,
-        quantity: roundQty(qtyNum),
-        unitPrice: Math.round(priceNum),
+        quantity: baseQty,
+        unitPrice: baseUnitPrice,
+        subtotal,
       });
+
+      if (isPurchase && ing.purchaseUnit) {
+        conversionNotes.push(
+          `${ing.name}: ${formatQuantity(qtyNum)} ${ing.purchaseUnit} × ${formatQuantity(rateNum)} = ${formatQuantity(baseQty)} ${ing.unit}`
+        );
+      }
     }
 
     const parsedDate = occurredAtLocal ? new Date(occurredAtLocal) : new Date();
@@ -421,13 +533,18 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
       ? new Date().toISOString()
       : parsedDate.toISOString();
 
+    const userNote = note.trim();
+    const convSummary =
+      conversionNotes.length > 0 ? `Quy đổi nhập: ${conversionNotes.join('; ')}` : '';
+    const finalNote = [userNote, convSummary].filter(Boolean).join(' · ').slice(0, 300);
+
     setSubmitting(true);
     try {
       const tx = await onSubmitImport({
         ...(supplierId ? { supplierId } : {}),
         items: itemsPayload,
         occurredAt: occurredIso,
-        note: note.trim(),
+        note: finalNote,
       });
 
       if (tx) {
@@ -626,14 +743,14 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                    Đơn vị tính *
+                    Đơn vị cơ bản *
                   </label>
                   <input
                     type="text"
                     list="common-units-list"
                     value={newUnit}
                     onChange={(e) => setNewUnit(e.target.value)}
-                    placeholder="kg, thùng, chai..."
+                    placeholder="lon, chai, kg..."
                     className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-700"
                   />
                   <datalist id="common-units-list">
@@ -657,14 +774,44 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                    Đơn giá nhập (VNĐ)
+                    Giá nhập lẻ (VNĐ)
                   </label>
                   <input
                     type="number"
                     min="0"
-                    step="1000"
+                    step="1"
                     value={newImportPrice}
                     onChange={(e) => setNewImportPrice(e.target.value)}
+                    className="w-full px-2.5 py-2 text-xs font-mono tabular-nums border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-700"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    Đơn vị nhập quy đổi (tùy chọn)
+                  </label>
+                  <input
+                    type="text"
+                    value={newPurchaseUnit}
+                    onChange={(e) => setNewPurchaseUnit(e.target.value)}
+                    placeholder="VD: thùng, lốc, hộp..."
+                    className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-700"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    Hệ số quy đổi (1 {newPurchaseUnit.trim() || 'đv lớn'} = ?{' '}
+                    {newUnit.trim() || 'đv cơ bản'})
+                  </label>
+                  <input
+                    type="number"
+                    min="1.0001"
+                    step="any"
+                    value={newConversionRate}
+                    onChange={(e) => setNewConversionRate(e.target.value)}
+                    placeholder="VD: 24"
                     className="w-full px-2.5 py-2 text-xs font-mono tabular-nums border border-slate-200 rounded-lg bg-white focus:outline-none focus:border-teal-700"
                   />
                 </div>
@@ -691,7 +838,7 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
               <span className="font-semibold text-slate-700">+ Thêm nguyên liệu vào phiếu</span>.
             </div>
           ) : (
-            <div className="space-y-2.5 max-h-72 overflow-y-auto pr-0.5">
+            <div className="space-y-2.5 max-h-80 overflow-y-auto pr-0.5">
               {rows.map((row, idx) => {
                 const selectedIng = ingredientMap.get(row.ingredientId);
                 const otherUsedIds = new Set(
@@ -699,11 +846,22 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
                     .filter((r) => r.key !== row.key && r.ingredientId)
                     .map((r) => r.ingredientId)
                 );
+                const dual = hasDualUnit(selectedIng);
+                const isPurchase = Boolean(dual && row.unitMode === 'purchase');
+                const rateNum = isPurchase ? Math.max(0, Number(row.conversionRate) || 0) : 1;
+                const activeUnit =
+                  isPurchase && selectedIng?.purchaseUnit
+                    ? selectedIng.purchaseUnit
+                    : selectedIng?.unit || 'đv';
+
                 const qtyNum = Math.max(0, Number(row.quantity) || 0);
                 const priceNum = Math.max(0, Number(row.unitPrice) || 0);
+                const baseQty = isPurchase ? roundQty(qtyNum * rateNum) : roundQty(qtyNum);
                 const lineSubtotal = Math.round(qtyNum * priceNum);
+                const baseUnitPrice =
+                  baseQty > 0 ? Math.round(lineSubtotal / baseQty) : Math.round(priceNum);
                 const stockBefore = selectedIng?.currentStock ?? 0;
-                const stockAfter = roundQty(stockBefore + qtyNum);
+                const stockAfter = roundQty(stockBefore + baseQty);
 
                 return (
                   <div
@@ -742,14 +900,14 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
                             className="w-full min-w-0 min-h-[38px] px-2.5 py-1.5 text-xs font-mono tabular-nums focus:outline-none"
                           />
                           <span className="px-2 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 border-l border-slate-200 whitespace-nowrap">
-                            {selectedIng?.unit || 'đv'}
+                            {activeUnit}
                           </span>
                         </div>
                       </div>
 
                       <div className="sm:col-span-3">
                         <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                          Đơn giá (VNĐ)
+                          Đơn giá (VNĐ/{activeUnit})
                         </label>
                         <input
                           type="number"
@@ -779,12 +937,74 @@ export const ImportSlipModal: React.FC<ImportSlipModalProps> = ({
                       </div>
                     </div>
 
+                    {selectedIng && dual && (
+                      <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-200/70">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-medium text-slate-600 whitespace-nowrap">
+                            Đơn vị nhập:
+                          </span>
+                          <div className="inline-flex items-center p-0.5 bg-slate-200/80 rounded-md">
+                            <button
+                              type="button"
+                              onClick={() => handleSwitchRowUnitMode(row.key, 'purchase')}
+                              className={`px-2.5 py-1 text-[11px] font-semibold rounded transition-colors whitespace-nowrap ${
+                                row.unitMode === 'purchase'
+                                  ? 'bg-white text-teal-800 shadow-sm'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              {selectedIng.purchaseUnit}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSwitchRowUnitMode(row.key, 'base')}
+                              className={`px-2.5 py-1 text-[11px] font-semibold rounded transition-colors whitespace-nowrap ${
+                                row.unitMode === 'base'
+                                  ? 'bg-white text-teal-800 shadow-sm'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              {selectedIng.unit}
+                            </button>
+                          </div>
+                        </div>
+
+                        {isPurchase && (
+                          <div className="flex items-center gap-1.5 text-[11px] text-slate-700">
+                            <span className="whitespace-nowrap">
+                              1 {selectedIng.purchaseUnit} =
+                            </span>
+                            <input
+                              type="number"
+                              min="1.0001"
+                              step="any"
+                              value={row.conversionRate}
+                              onChange={(e) =>
+                                handleUpdateRow(row.key, { conversionRate: e.target.value })
+                              }
+                              aria-label={`Hệ số quy đổi ${selectedIng.name}`}
+                              className="w-20 min-h-[28px] px-2 py-0.5 text-xs font-mono font-semibold tabular-nums border border-slate-300 rounded bg-white text-right focus:outline-none focus:border-teal-700"
+                            />
+                            <span className="whitespace-nowrap">{selectedIng.unit}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     {selectedIng && (
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1.5 border-t border-slate-200/70">
-                        <span className="font-mono font-medium text-emerald-700 tabular-nums whitespace-nowrap">
-                          Tồn: {formatQuantity(stockBefore)} → {formatQuantity(stockAfter)}{' '}
-                          {selectedIng.unit}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <span className="font-mono font-medium text-emerald-700 tabular-nums whitespace-nowrap">
+                            Tồn: {formatQuantity(stockBefore)} → {formatQuantity(stockAfter)}{' '}
+                            {selectedIng.unit}
+                          </span>
+                          {isPurchase && rateNum > 1 && (
+                            <span className="font-mono text-teal-800 tabular-nums whitespace-nowrap">
+                              Quy đổi: +{formatQuantity(baseQty)} {selectedIng.unit} (≈{' '}
+                              {formatVND(baseUnitPrice)}/{selectedIng.unit})
+                            </span>
+                          )}
+                        </div>
                         <span className="font-mono font-semibold text-slate-800 tabular-nums whitespace-nowrap">
                           Thành tiền: {formatVND(lineSubtotal)}
                         </span>
@@ -865,6 +1085,19 @@ interface ExportRowDraft {
   key: string;
   ingredientId: string;
   quantity: string;
+  unitMode: 'base' | 'purchase';
+  conversionRate: string;
+}
+
+function buildExportRowDraft(ing: Ingredient): ExportRowDraft {
+  const dual = hasDualUnit(ing);
+  return {
+    key: generateId('exp_row'),
+    ingredientId: ing.id,
+    quantity: '1',
+    unitMode: 'base',
+    conversionRate: dual ? String(ing.conversionRate!) : '',
+  };
 }
 
 export interface CreateExportSlipPayload {
@@ -915,17 +1148,7 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
       ? ingredients.find((i) => i.id === initialIngredientId)
       : ingredients[0];
 
-    setRows(
-      preIng
-        ? [
-            {
-              key: generateId('exp_row'),
-              ingredientId: preIng.id,
-              quantity: '1',
-            },
-          ]
-        : []
-    );
+    setRows(preIng ? [buildExportRowDraft(preIng)] : []);
     setReasonSelect(EXPORT_REASONS[0]);
     setCustomReason('');
     setOccurredAtLocal(toLocalDateTimeInputValue(new Date()));
@@ -944,14 +1167,7 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
     const usedIds = new Set(rows.map((r) => r.ingredientId).filter(Boolean));
     const nextIng = ingredients.find((ing) => !usedIds.has(ing.id));
     if (!nextIng) return;
-    setRows((prev) => [
-      ...prev,
-      {
-        key: generateId('exp_row'),
-        ingredientId: nextIng.id,
-        quantity: '1',
-      },
-    ]);
+    setRows((prev) => [...prev, buildExportRowDraft(nextIng)]);
     setConfirmOverstock(false);
     setError('');
   };
@@ -963,15 +1179,38 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
   };
 
   const handleSelectRowIngredient = (key: string, nextIngId: string) => {
+    const ing = ingredientMap.get(nextIngId);
     setRows((prev) =>
-      prev.map((row) => (row.key === key ? { ...row, ingredientId: nextIngId } : row))
+      prev.map((row) => {
+        if (row.key !== key) return row;
+        if (!ing) {
+          return { ...row, ingredientId: nextIngId, unitMode: 'base', conversionRate: '' };
+        }
+        const draft = buildExportRowDraft(ing);
+        return { ...draft, key: row.key, quantity: row.quantity || '1' };
+      })
     );
     setConfirmOverstock(false);
     setError('');
   };
 
-  const handleUpdateQuantity = (key: string, quantity: string) => {
-    setRows((prev) => prev.map((row) => (row.key === key ? { ...row, quantity } : row)));
+  const handleUpdateRow = (
+    key: string,
+    patch: Partial<Pick<ExportRowDraft, 'quantity' | 'unitMode' | 'conversionRate'>>
+  ) => {
+    setRows((prev) =>
+      prev.map((row) => {
+        if (row.key !== key) return row;
+        const nextRow = { ...row, ...patch };
+        if (patch.unitMode === 'purchase' && (!nextRow.conversionRate || Number(nextRow.conversionRate) <= 1)) {
+          const ing = ingredientMap.get(row.ingredientId);
+          if (ing?.conversionRate && ing.conversionRate > 1) {
+            nextRow.conversionRate = String(ing.conversionRate);
+          }
+        }
+        return nextRow;
+      })
+    );
     setConfirmOverstock(false);
     setError('');
   };
@@ -988,13 +1227,16 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
     for (const row of rows) {
       const ing = ingredientMap.get(row.ingredientId);
       const qty = Number(row.quantity) || 0;
-      if (ing && qty > ing.currentStock) {
+      const isPurchase = Boolean(ing && hasDualUnit(ing) && row.unitMode === 'purchase');
+      const rate = isPurchase ? Math.max(0, Number(row.conversionRate) || 0) : 1;
+      const baseQty = isPurchase ? roundQty(qty * rate) : roundQty(qty);
+      if (ing && baseQty > ing.currentStock) {
         warnings.push({
           name: ing.name,
           unit: ing.unit,
-          qty,
+          qty: baseQty,
           stockBefore: ing.currentStock,
-          stockAfter: roundQty(ing.currentStock - qty),
+          stockAfter: roundQty(ing.currentStock - baseQty),
         });
       }
     }
@@ -1009,12 +1251,16 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
     for (const row of rows) {
       const ing = ingredientMap.get(row.ingredientId);
       const qty = Number(row.quantity) || 0;
+      const isPurchase = Boolean(ing && hasDualUnit(ing) && row.unitMode === 'purchase');
+      const rate = isPurchase ? Math.max(0, Number(row.conversionRate) || 0) : 1;
+      const baseQty = isPurchase ? roundQty(qty * rate) : roundQty(qty);
+
       if (ing) {
         validCount += 1;
         units.add(ing.unit);
       }
-      if (qty > 0) {
-        totalQty = roundQty(totalQty + qty);
+      if (baseQty > 0) {
+        totalQty = roundQty(totalQty + baseQty);
       }
     }
 
@@ -1036,6 +1282,7 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
 
     const seen = new Set<string>();
     const itemsPayload: CreateExportSlipPayload['items'] = [];
+    const conversionNotes: string[] = [];
 
     for (const row of rows) {
       const ing = ingredientMap.get(row.ingredientId);
@@ -1055,10 +1302,29 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
         return;
       }
 
+      const isPurchase = Boolean(hasDualUnit(ing) && row.unitMode === 'purchase');
+      let rateNum = 1;
+      if (isPurchase) {
+        rateNum = Number(row.conversionRate);
+        if (!Number.isFinite(rateNum) || rateNum <= 1 || rateNum > 100000) {
+          setError(`Hệ số quy đổi cho "${ing.name}" phải lớn hơn 1.`);
+          return;
+        }
+        rateNum = roundQty(rateNum);
+      }
+
+      const baseQty = isPurchase ? roundQty(qtyNum * rateNum) : roundQty(qtyNum);
+
       itemsPayload.push({
         ingredientId: ing.id,
-        quantity: roundQty(qtyNum),
+        quantity: baseQty,
       });
+
+      if (isPurchase && ing.purchaseUnit) {
+        conversionNotes.push(
+          `${ing.name}: ${formatQuantity(qtyNum)} ${ing.purchaseUnit} × ${formatQuantity(rateNum)} = ${formatQuantity(baseQty)} ${ing.unit}`
+        );
+      }
     }
 
     if (overstockItems.length > 0 && !confirmOverstock) {
@@ -1075,13 +1341,18 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
       ? new Date().toISOString()
       : parsedDate.toISOString();
 
+    const userNote = note.trim();
+    const convSummary =
+      conversionNotes.length > 0 ? `Quy đổi xuất: ${conversionNotes.join('; ')}` : '';
+    const finalNote = [userNote, convSummary].filter(Boolean).join(' · ').slice(0, 300);
+
     setSubmitting(true);
     try {
       const tx = await onSubmitExport({
         items: itemsPayload,
         reason: finalReason,
         occurredAt: occurredIso,
-        note: note.trim(),
+        note: finalNote,
       });
 
       if (tx) {
@@ -1189,7 +1460,7 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
               </button>
             </div>
 
-            <div className="space-y-2.5 max-h-72 overflow-y-auto pr-0.5">
+            <div className="space-y-2.5 max-h-80 overflow-y-auto pr-0.5">
               {rows.map((row, idx) => {
                 const selectedIng = ingredientMap.get(row.ingredientId);
                 const otherUsedIds = new Set(
@@ -1197,10 +1468,19 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
                     .filter((r) => r.key !== row.key && r.ingredientId)
                     .map((r) => r.ingredientId)
                 );
+                const dual = hasDualUnit(selectedIng);
+                const isPurchase = Boolean(dual && row.unitMode === 'purchase');
+                const rateNum = isPurchase ? Math.max(0, Number(row.conversionRate) || 0) : 1;
+                const activeUnit =
+                  isPurchase && selectedIng?.purchaseUnit
+                    ? selectedIng.purchaseUnit
+                    : selectedIng?.unit || 'đv';
+
                 const qtyNum = Math.max(0, Number(row.quantity) || 0);
+                const baseQty = isPurchase ? roundQty(qtyNum * rateNum) : roundQty(qtyNum);
                 const stockBefore = selectedIng?.currentStock ?? 0;
-                const stockAfter = roundQty(stockBefore - qtyNum);
-                const exceeds = Boolean(selectedIng && qtyNum > stockBefore);
+                const stockAfter = roundQty(stockBefore - baseQty);
+                const exceeds = Boolean(selectedIng && baseQty > stockBefore);
 
                 return (
                   <div
@@ -1236,12 +1516,14 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
                             min="0.0001"
                             step="any"
                             value={row.quantity}
-                            onChange={(e) => handleUpdateQuantity(row.key, e.target.value)}
+                            onChange={(e) =>
+                              handleUpdateRow(row.key, { quantity: e.target.value })
+                            }
                             aria-label="Số lượng xuất"
                             className="w-full min-w-0 min-h-[38px] px-2.5 py-1.5 text-xs font-mono tabular-nums focus:outline-none"
                           />
                           <span className="px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 border-l border-slate-200 whitespace-nowrap">
-                            {selectedIng?.unit || 'đv'}
+                            {activeUnit}
                           </span>
                         </div>
                       </div>
@@ -1261,16 +1543,77 @@ export const ExportSlipModal: React.FC<ExportSlipModalProps> = ({
                       </div>
                     </div>
 
+                    {selectedIng && dual && (
+                      <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-200/70">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-medium text-slate-600 whitespace-nowrap">
+                            Đơn vị xuất:
+                          </span>
+                          <div className="inline-flex items-center p-0.5 bg-slate-200/80 rounded-md">
+                            <button
+                              type="button"
+                              onClick={() => handleUpdateRow(row.key, { unitMode: 'base' })}
+                              className={`px-2.5 py-1 text-[11px] font-semibold rounded transition-colors whitespace-nowrap ${
+                                row.unitMode === 'base'
+                                  ? 'bg-white text-amber-800 shadow-sm'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              {selectedIng.unit}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleUpdateRow(row.key, { unitMode: 'purchase' })}
+                              className={`px-2.5 py-1 text-[11px] font-semibold rounded transition-colors whitespace-nowrap ${
+                                row.unitMode === 'purchase'
+                                  ? 'bg-white text-amber-800 shadow-sm'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              {selectedIng.purchaseUnit}
+                            </button>
+                          </div>
+                        </div>
+
+                        {isPurchase && (
+                          <div className="flex items-center gap-1.5 text-[11px] text-slate-700">
+                            <span className="whitespace-nowrap">
+                              1 {selectedIng.purchaseUnit} =
+                            </span>
+                            <input
+                              type="number"
+                              min="1.0001"
+                              step="any"
+                              value={row.conversionRate}
+                              onChange={(e) =>
+                                handleUpdateRow(row.key, { conversionRate: e.target.value })
+                              }
+                              aria-label={`Hệ số quy đổi ${selectedIng.name}`}
+                              className="w-20 min-h-[28px] px-2 py-0.5 text-xs font-mono font-semibold tabular-nums border border-slate-300 rounded bg-white text-right focus:outline-none focus:border-teal-700"
+                            />
+                            <span className="whitespace-nowrap">{selectedIng.unit}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     {selectedIng && (
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1.5 border-t border-slate-200/70">
-                        <span
-                          className={`font-mono font-medium tabular-nums whitespace-nowrap ${
-                            stockAfter < 0 ? 'text-red-700 font-semibold' : 'text-slate-700'
-                          }`}
-                        >
-                          Tồn: {formatQuantity(stockBefore)} → {formatQuantity(stockAfter)}{' '}
-                          {selectedIng.unit}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <span
+                            className={`font-mono font-medium tabular-nums whitespace-nowrap ${
+                              stockAfter < 0 ? 'text-red-700 font-semibold' : 'text-slate-700'
+                            }`}
+                          >
+                            Tồn: {formatQuantity(stockBefore)} → {formatQuantity(stockAfter)}{' '}
+                            {selectedIng.unit}
+                          </span>
+                          {isPurchase && rateNum > 1 && (
+                            <span className="font-mono text-amber-800 tabular-nums whitespace-nowrap">
+                              Quy đổi: -{formatQuantity(baseQty)} {selectedIng.unit}
+                            </span>
+                          )}
+                        </div>
                         {exceeds && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 font-semibold whitespace-nowrap">
                             <AlertTriangle className="w-3 h-3 shrink-0" />
