@@ -13,8 +13,53 @@ export function formatShortVND(amount: number): string {
   return `${amount} đ`;
 }
 
+export function parseDateSafe(value: unknown): Date | null {
+  if (!value) return null;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value;
+  }
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    'toDate' in value &&
+    typeof (value as { toDate: () => Date }).toDate === 'function'
+  ) {
+    const d = (value as { toDate: () => Date }).toDate();
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    'seconds' in value &&
+    typeof (value as { seconds: unknown }).seconds === 'number'
+  ) {
+    const d = new Date((value as { seconds: number }).seconds * 1000);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+    if (dateOnlyMatch) {
+      const y = Number(dateOnlyMatch[1]);
+      const m = Number(dateOnlyMatch[2]);
+      const day = Number(dateOnlyMatch[3]);
+      const d = new Date(y, m - 1, day, 12, 0, 0, 0);
+      return Number.isNaN(d.getTime()) ? null : d;
+    }
+    const d = new Date(trimmed);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  return null;
+}
+
 export function formatDateTimeVN(iso: string): string {
-  const date = new Date(iso);
+  const date = parseDateSafe(iso);
+  if (!date) return '--/--/---- --:--';
   return new Intl.DateTimeFormat('vi-VN', {
     day: '2-digit',
     month: '2-digit',
@@ -25,7 +70,8 @@ export function formatDateTimeVN(iso: string): string {
 }
 
 export function formatTimeVN(iso: string): string {
-  const date = new Date(iso);
+  const date = parseDateSafe(iso);
+  if (!date) return '--:--';
   return new Intl.DateTimeFormat('vi-VN', {
     hour: '2-digit',
     minute: '2-digit',
@@ -33,7 +79,8 @@ export function formatTimeVN(iso: string): string {
 }
 
 export function formatDateVN(iso: string): string {
-  const date = new Date(iso);
+  const date = parseDateSafe(iso);
+  if (!date) return '--/--/----';
   return new Intl.DateTimeFormat('vi-VN', {
     day: '2-digit',
     month: '2-digit',
@@ -48,6 +95,11 @@ export function getDateKey(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
+export function getLocalDateKeyFromValue(value: unknown): string | null {
+  const date = parseDateSafe(value);
+  return date ? getDateKey(date) : null;
+}
+
 export function addDays(date: Date, days: number): Date {
   const next = new Date(date);
   next.setDate(next.getDate() + days);
@@ -55,12 +107,12 @@ export function addDays(date: Date, days: number): Date {
 }
 
 export function isSameDay(isoA: string, dateB: Date): boolean {
-  const a = new Date(isoA);
-  return getDateKey(a) === getDateKey(dateB);
+  const keyA = getLocalDateKeyFromValue(isoA);
+  return keyA !== null && keyA === getDateKey(dateB);
 }
 
 export function getExpectedCheckOutDate(checkInIso: string, nights: number): Date {
-  return addDays(new Date(checkInIso), nights);
+  return addDays(parseDateSafe(checkInIso) ?? new Date(), nights);
 }
 
 export function generateId(prefix = 'id'): string {

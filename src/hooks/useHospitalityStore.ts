@@ -9,6 +9,7 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -53,6 +54,7 @@ import {
   generateIngredientCode,
   generateInventorySlipCode,
   generateInvoiceCode,
+  parseDateSafe,
 } from '../utils/format';
 import { hasUserPermission } from '../utils/permissions';
 
@@ -69,6 +71,11 @@ const EMPTY_STATE: HospitalityState = {
 
 function roundQty(value: number): number {
   return Math.round(value * 10000) / 10000;
+}
+
+function normalizeIsoTimestamp(value: unknown, fallback?: unknown): string {
+  const parsed = parseDateSafe(value) ?? parseDateSafe(fallback);
+  return parsed ? parsed.toISOString() : new Date().toISOString();
 }
 
 function sanitizeRecipe(recipe?: MenuRecipeItem[]): MenuRecipeItem[] {
@@ -776,7 +783,7 @@ export function useHospitalityStore(
       if (canReadInvoices) {
         unsubs.push(
           onSnapshot(
-            query(collection(db, 'invoices'), limit(200)),
+            query(collection(db, 'invoices'), orderBy('paidAt', 'desc'), limit(200)),
             (snap) => {
               const invoices: Invoice[] = snap.docs
                 .map((d) => {
@@ -794,11 +801,11 @@ export function useHospitalityStore(
                     source: data.source,
                     customerOrTable: String(data.customerOrTable),
                     ...(data.roomNumber ? { roomNumber: String(data.roomNumber) } : {}),
-                    paidAt: String(data.paidAt),
+                    paidAt: normalizeIsoTimestamp(data.paidAt, data.createdAt),
                     paymentMethod: data.paymentMethod,
-                    roomAmount: Number(data.roomAmount),
-                    restaurantAmount: Number(data.restaurantAmount),
-                    totalAmount: Number(data.totalAmount),
+                    roomAmount: Number(data.roomAmount) || 0,
+                    restaurantAmount: Number(data.restaurantAmount) || 0,
+                    totalAmount: Number(data.totalAmount) || 0,
                     details: data.details || {},
                     ...(data.createdByUid ? { createdByUid: String(data.createdByUid) } : {}),
                     ...(data.createdByName ? { createdByName: String(data.createdByName) } : {}),
@@ -810,7 +817,11 @@ export function useHospitalityStore(
                     ...(updatedAtStr ? { updatedAt: updatedAtStr } : {}),
                   } as Invoice;
                 })
-                .sort((a, b) => new Date(b.paidAt).getTime() - new Date(a.paidAt).getTime());
+                .sort(
+                  (a, b) =>
+                    (parseDateSafe(b.paidAt)?.getTime() ?? 0) -
+                    (parseDateSafe(a.paidAt)?.getTime() ?? 0)
+                );
               setState((prev) => ({ ...prev, invoices }));
               readyFlags.invoices = true;
               checkAllReady();
@@ -825,7 +836,7 @@ export function useHospitalityStore(
       if (canReadActivities) {
         unsubs.push(
           onSnapshot(
-            query(collection(db, 'activities'), limit(30)),
+            query(collection(db, 'activities'), orderBy('occurredAt', 'desc'), limit(200)),
             (snap) => {
               const activities: ActivityLog[] = snap.docs
                 .map((d) => {
@@ -836,10 +847,14 @@ export function useHospitalityStore(
                     title: String(data.title),
                     subtitle: String(data.subtitle),
                     ...(typeof data.amount === 'number' ? { amount: data.amount } : {}),
-                    createdAt: String(data.occurredAt || new Date().toISOString()),
+                    createdAt: normalizeIsoTimestamp(data.occurredAt, data.createdAt),
                   } as ActivityLog;
                 })
-                .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+                .sort(
+                  (a, b) =>
+                    (parseDateSafe(b.createdAt)?.getTime() ?? 0) -
+                    (parseDateSafe(a.createdAt)?.getTime() ?? 0)
+                );
               setState((prev) => ({ ...prev, activities }));
               readyFlags.activities = true;
               checkAllReady();

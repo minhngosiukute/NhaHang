@@ -9,7 +9,7 @@ import {
   CircleDollarSign,
   UtensilsCrossed,
 } from 'lucide-react';
-import { HospitalityState, NavSection } from '../../types';
+import { ActivityLog, HospitalityState, Invoice, NavSection } from '../../types';
 import {
   addDays,
   formatShortVND,
@@ -17,6 +17,8 @@ import {
   formatVND,
   getDateKey,
   getExpectedCheckOutDate,
+  getLocalDateKeyFromValue,
+  parseDateSafe,
 } from '../../utils/format';
 
 interface DashboardViewProps {
@@ -29,8 +31,61 @@ function parseDateKeyLocal(dateKey: string): Date {
   return new Date(y, (m || 1) - 1, d || 1, 12, 0, 0, 0);
 }
 
+function buildInvoiceActivityEntry(inv: Invoice): ActivityLog {
+  const methodLabel = inv.paymentMethod === 'cash' ? 'Tiền mặt' : 'Chuyển khoản';
+  const title =
+    inv.source === 'restaurant'
+      ? `Thanh toán tại bàn · ${inv.customerOrTable}`
+      : inv.roomNumber
+        ? `Check-out Phòng ${inv.roomNumber} · ${inv.customerOrTable}`
+        : `Thanh toán hóa đơn · ${inv.customerOrTable}`;
+
+  return {
+    id: `inv_act_${inv.id}`,
+    type: inv.source === 'restaurant' ? 'table_pay' : 'checkout',
+    title,
+    subtitle: `${methodLabel} · ${inv.code}`,
+    amount: inv.totalAmount,
+    createdAt: inv.paidAt,
+  };
+}
+
+function doesActivityRepresentInvoice(act: ActivityLog, inv: Invoice): boolean {
+  const codeLower = inv.code.trim().toLowerCase();
+  if (
+    codeLower &&
+    (act.subtitle.toLowerCase().includes(codeLower) ||
+      act.title.toLowerCase().includes(codeLower))
+  ) {
+    return true;
+  }
+
+  const expectedType: ActivityLog['type'] =
+    inv.source === 'restaurant' ? 'table_pay' : 'checkout';
+  if (act.type !== expectedType) return false;
+  if (typeof act.amount !== 'number' || Math.round(act.amount) !== Math.round(inv.totalAmount)) {
+    return false;
+  }
+
+  const actMs = parseDateSafe(act.createdAt)?.getTime();
+  const invMs = parseDateSafe(inv.paidAt)?.getTime();
+  if (actMs === undefined || invMs === undefined || Math.abs(actMs - invMs) > 120_000) {
+    return false;
+  }
+
+  const titleLower = act.title.toLowerCase();
+  const customerMatch =
+    inv.customerOrTable.trim().length > 0 &&
+    titleLower.includes(inv.customerOrTable.trim().toLowerCase());
+  const roomMatch =
+    Boolean(inv.roomNumber?.trim()) &&
+    titleLower.includes(inv.roomNumber!.trim().toLowerCase());
+
+  return customerMatch || roomMatch;
+}
+
 export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate }) => {
-  const todayKey = useMemo(() => getDateKey(new Date()), []);
+  const todayKey = getDateKey(new Date());
   const [selectedDateKey, setSelectedDateKey] = useState<string>(() => getDateKey(new Date()));
   const [hoveredDayIndex, setHoveredDayIndex] = useState<number | null>(null);
 
@@ -59,7 +114,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
 
   const stats = useMemo(() => {
     const selectedInvoices = state.invoices.filter(
-      (inv) => getDateKey(new Date(inv.paidAt)) === selectedDateKey
+      (inv) => getLocalDateKeyFromValue(inv.paidAt) === selectedDateKey
     );
     const dayRevenue = selectedInvoices.reduce((sum, inv) => sum + inv.totalAmount, 0);
     const dayHotelRevenue = selectedInvoices.reduce((sum, inv) => sum + inv.roomAmount, 0);
@@ -84,7 +139,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
 
     const expectedCheckOuts = occupiedRooms.filter((r) => {
       if (!r.stay) return false;
-      const expectedKey = getDateKey(getExpectedCheckOutDate(r.stay.checkInAt, r.stay.nights));
+      const expectedKey = getLocalDateKeyFromValue(
+        getExpectedCheckOutDate(r.stay.checkInAt, r.stay.nights)
+      );
+      if (!expectedKey) return false;
       return isToday ? expectedKey <= selectedDateKey : expectedKey === selectedDateKey;
     });
 
@@ -128,7 +186,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
       }).format(d);
 
       const dayInvoices = state.invoices.filter(
-        (inv) => getDateKey(new Date(inv.paidAt)) === key
+        (inv) => getLocalDateKeyFromValue(inv.paidAt) === key
       );
 
       const hotel = dayInvoices.reduce((s, inv) => s + inv.roomAmount, 0);
@@ -153,13 +211,36 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ state, onNavigate 
     return Math.ceil(maxVal / 1_000_000) * 1_000_000;
   }, [chartDays]);
 
-  const dayActivities = useMemo(
-    () =>
-      state.activities
-        .filter((act) => getDateKey(new Date(act.createdAt)) === selectedDateKey)
-        .slice(0, 5),
-    [state.activities, selectedDateKey]
-  );
+  const dayActivities = useMemo(() => {
+    const activitiesOnDay = state.activities.filter(
+      (act) => getLocalDateKeyFromValue(act.createdAt) === selectedDateKey
+    );
+    const invoicesOnDay = state.invoices.filter(
+      (inv) => getLocalDateKeyFromValue(inv.paidAt) === selectedDateKey
+    );
+
+    const matchedActivityIds = new Set<string>();
+    const merged: ActivityLog[] = [...activitiesOnDay];
+
+    for (const inv of invoicesOnDay) {
+      const matched = activitiesOnDay.find(
+        (act) => !matchedActivityIds.has(act.id) && doesActivityRepresentInvoice(act, inv)
+      );
+      if (matched) {
+        matchedActivityIds.add(matched.id);
+      } else {
+        merged.push(buildInvoiceActivityEntry(inv));
+      }
+    }
+
+    return merged
+      .sort(
+        (a, b) =>
+          (parseDateSafe(b.createdAt)?.getTime() ?? 0) -
+          (parseDateSafe(a.createdAt)?.getTime() ?? 0)
+      )
+      .slice(0, 5);
+  }, [state.activities, state.invoices, selectedDateKey]);
 
   const shiftDate = (deltaDays: number) => {
     const next = addDays(selectedDate, deltaDays);
