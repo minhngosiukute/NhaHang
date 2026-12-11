@@ -143,7 +143,7 @@ export default function App() {
         () => {
           setToasts((prev) => prev.filter((t) => t.id !== id));
         },
-        type === 'warning' ? 6500 : 1000
+        type === 'warning' ? 6500 : 2000
       );
     },
     []
